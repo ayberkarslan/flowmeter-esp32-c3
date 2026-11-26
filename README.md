@@ -105,3 +105,15 @@ Teknik dayanak: [Digital Flow üretici kataloğu, DGTT-015S bölümü](https://w
 Kontrol sonucu: ESP32-C3 firmware derlemesi ve `scripts/check.sh` başarılı. Playwright akış testi `tests/ui.cjs` içinde hazır; bu oturumun socket/Chrome süreç kısıtı nedeniyle tarayıcı testi çalıştırılamadı. Donanıma yükleme ve seri port üzerinden AP başlatma kontrolü başarılı. Telefonda ağ görünürlüğü, HTTP arayüzü ve gerçek sensör ölçümü ayrı doğrulama gerektirir. Yazılabilir normal bir ortamda Playwright kuruluysa `node tests/ui.cjs` ile çalıştırılır; `PLAYWRIGHT_MODULE` ve `CHROME_BIN` değişkenleriyle mevcut kurulum seçilebilir. Tarayıcı testi dosyaları ve API yanıtlarını kendi içinde karşılar; gerçek ESP API'sinin testi değildir.
 
 Wi-Fi tanılaması: seri port 115200 baud ile her 3 saniyede `[health]` satırı verir. `ap=1 mode=2 ip=192.168.4.1` erişim noktası başlatma çağrısının başarılı olduğunu gösterir; `clients` bağlı istemci sayısıdır. Bu bilgi tek başına radyo üzerinden görünürlüğü doğrulamaz. RST veya USB yeniden takılmasında Linux port numarası değişebilir; `pio device list` ile yeni portu bul.
+
+Seri portu açık bırakmayan tanılama komutu:
+
+```sh
+pio run --target serial-check
+# Birden fazla kart varsa:
+pio run --target serial-check --upload-port /dev/ttyACM0
+```
+
+Bu hedef 10 saniye dinler ve portu otomatik kapatır. Uzun süre açık kalan `monitor` oturumları sonraki yüklemeyi kilitleyebilir.
+
+AP görünürlük tanılaması için kanal 6, açık SSID, 802.11 b/g/n ve en çok 8,5 dBm yayın gücü seçildi (`include/config.h`). Bunlar bir arıza nedenini kanıtlamaz; önce sensör bağlantıları ayrılmış, yalnız USB ile beslenen kartta telefonla görünürlük kontrol edilmelidir. API'nin AP başlatmayı başarılı bildirmesi, telefonun radyo sinyalini aldığını tek başına kanıtlamaz. [Espressif AP yapılandırması](https://docs.espressif.com/projects/arduino-esp32/en/latest/api/wifi.html).
