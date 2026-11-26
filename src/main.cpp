@@ -5,6 +5,7 @@
 #include <LittleFS.h>
 #include <Preferences.h>
 #include <esp_timer.h>
+#include <esp_system.h>
 #include "config.h"
 #include "measurement.h"
 #include "web_page.h"
@@ -17,6 +18,8 @@ bool fsReady = false, recording = false;
 double k = Config::PULSES_PER_LITER;
 String fault;
 uint32_t bootId = 0;
+bool apStarted = false;
+int64_t healthAt = 0;
 portMUX_TYPE pulseMux = portMUX_INITIALIZER_UNLOCKED;
 volatile uint32_t pulseCounter = 0, lastEdge = 0;
 uint32_t previousCounter = 0, recordCounter = 0, samples = 0;
@@ -165,22 +168,33 @@ void setupRoutes() {
 void setup() {
   Serial.begin(115200);
   bootId = esp_random();
+  Serial.printf("[boot] reset_reason=%d\n", int(esp_reset_reason()));
   pinMode(Config::PULSE_PIN,INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(Config::PULSE_PIN),onPulse,FALLING);
+  Serial.println("[boot] opening preferences");
   prefs.begin("flowmeter",false);
   k=prefs.getDouble("k",Config::PULSES_PER_LITER);
   if(!isfinite(k)||k<1||k>100000) k=Config::PULSES_PER_LITER;
+  Serial.println("[boot] mounting storage");
   fsReady=LittleFS.begin(false); // Never automatically format an existing recording.
   recover();
+  Serial.printf("[boot] storage=%s; starting access point\n", fsReady ? "ready" : "uninitialized");
   WiFi.mode(WIFI_AP);
   WiFi.softAPConfig(IPAddress(192,168,4,1),IPAddress(192,168,4,1),IPAddress(255,255,255,0));
-  if (!WiFi.softAP(Config::AP_SSID,Config::AP_PASSWORD)) Serial.println("AP failed");
+  apStarted = WiFi.softAP(Config::AP_SSID,Config::AP_PASSWORD);
+  Serial.printf("[wifi] started=%d ssid=%s ip=%s\n", apStarted, Config::AP_SSID, WiFi.softAPIP().toString().c_str());
   dns.start(53,"*",WiFi.softAPIP());
   setupRoutes(); server.begin(); sampleAt=esp_timer_get_time();
   Serial.println("FLOWMETER-C3: http://192.168.4.1");
 }
 void loop() {
   int64_t now=esp_timer_get_time();
+  if (now-healthAt >= 3000000) {
+    healthAt=now;
+    Serial.printf("[health] uptime=%llu ap=%d mode=%d ip=%s clients=%u heap=%u storage=%d\n",
+      (unsigned long long)(now/1000000), apStarted, int(WiFi.getMode()),
+      WiFi.softAPIP().toString().c_str(), WiFi.softAPgetStationNum(), ESP.getFreeHeap(), fsReady);
+  }
   if(now-sampleAt>=Config::SAMPLE_MS*1000LL) {
     uint32_t count=counter(), delta=count-previousCounter;
     previousCounter=count; totalPulses+=delta;
