@@ -3,215 +3,126 @@
 #include <WebServer.h>
 #include <DNSServer.h>
 #include <LittleFS.h>
-#include <Preferences.h>
 #include <esp_timer.h>
 #include <esp_system.h>
 #include <esp_wifi.h>
+#include <esp_http_server.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <atomic>
 #include "config.h"
 #include "measurement.h"
+#include "logger.h"
+#include "json.h"
 #include "web_page.h"
 
 WebServer server(80);
 DNSServer dns;
-Preferences prefs;
-File logFile;
-bool fsReady = false, recording = false;
-double k = Config::PULSES_PER_LITER;
-String fault;
-uint32_t bootId = 0;
-bool apStarted = false;
-int64_t healthAt = 0;
-portMUX_TYPE pulseMux = portMUX_INITIALIZER_UNLOCKED;
-volatile uint32_t pulseCounter = 0, lastEdge = 0;
-uint32_t previousCounter = 0, recordCounter = 0, samples = 0;
-uint64_t totalPulses = 0, recordPulses = 0, recordElapsed = 0;
-int64_t sampleAt = 0, recordAt = 0, recordSampleAt = 0;
-Measurement live = {};
-
-void IRAM_ATTR onPulse() {
-  uint32_t now = micros();
-  portENTER_CRITICAL_ISR(&pulseMux);
-  if (uint32_t(now - lastEdge) >= Config::MIN_PULSE_US) {
-    ++pulseCounter;
-    lastEdge = now;
+httpd_handle_t pushServer=nullptr;
+std::atomic<bool> pushPending(false);
+uint32_t bootId=0;
+bool apStarted=false;
+String number(uint64_t n) {char b[24];snprintf(b,sizeof(b),"%llu",(unsigned long long)n);return b;}
+String dataJson() {
+  auto s=Logger::snapshot();String out;out.reserve(1100);
+  out="{\"boot_id\":"+quoted(String(bootId))+",\"uptime_ms\":"+number(esp_timer_get_time()/1000);
+  out+=",\"ready\":"+String(s.ready?"true":"false")+",\"storage_ready\":"+String(s.storageReady?"true":"false");
+  out+=",\"pulses_per_liter\":"+String(s.k,6)+",\"pulses\":"+number(s.pulses)+",\"hz\":"+String(s.hz,3);
+  out+=",\"flow_l_min\":"+String(s.flow,5)+",\"total_l\":"+String(s.liters,6)+",\"sequence\":"+String(s.liveSequence);
+  out+=",\"recording\":"+String(s.recording?"true":"false")+",\"has_record\":"+String(s.hasRecord?"true":"false");
+  out+=",\"record_ms\":"+number(s.recordUs/1000)+",\"record_pulses\":"+number(s.recordPulses)+",\"samples\":"+String(s.samples);
+  out+=",\"log_bytes\":"+String(s.bytes)+",\"total_bytes\":"+String(s.totalBytes)+",\"log_limit\":"+String(Config::MAX_LOG_BYTES);
+  out+=",\"file_id\":"+String(s.id)+",\"file_name\":"+quoted(String(s.name)+(s.id?".txt":""));
+  out+=",\"recovered\":"+String(s.recovered?"true":"false")+",\"commit_us\":"+String(s.commitUs);
+  out+=",\"error\":"+quoted(s.error)+"}";return out;
+}
+void status() {server.sendHeader("Cache-Control","no-store");server.send(200,"application/json",dataJson());}
+void error(int code,const String &message){server.send(code,"application/json","{\"error\":"+quoted(message)+"}");}
+void action(Logger::Operation op,double k=0,uint32_t id=0) {
+  auto r=Logger::command(op,server.arg("label"),server.arg("client_time"),k,id);
+  if(r.code!=200){error(r.code,r.error);return;}status();
+}
+bool requestedId(uint32_t &id) {
+  if(!server.hasArg("id")){id=Logger::snapshot().id;return true;}
+  String arg=server.arg("id");if(arg.isEmpty()||arg.length()>8)return false;
+  for(char c:arg)if(c<'0'||c>'9')return false;
+  id=strtoul(arg.c_str(),nullptr,10);return true;
+}
+String encoded(const String &name) {String out;for(unsigned char c:name){if(isalnum(c)||c=='-'||c=='_'||c=='.')out+=char(c);else{char b[4];snprintf(b,sizeof(b),"%%%02X",c);out+=b;}}return out;}
+void download() {
+  uint32_t id;if(!requestedId(id)){error(400,"Geçersiz dosya.");return;}
+  auto state=Logger::snapshot();
+  if(!id) {
+    File f=LittleFS.open(Config::LOG_PATH,"r");if(!f){error(404,"Kayıt bulunamadı.");return;}
+    server.sendHeader("Content-Disposition","attachment; filename=flowmeter.txt");server.streamFile(f,"text/plain; charset=utf-8");f.close();return;
   }
-  portEXIT_CRITICAL_ISR(&pulseMux);
-}
-uint32_t counter() {
-  portENTER_CRITICAL(&pulseMux);
-  uint32_t value = pulseCounter;
-  portEXIT_CRITICAL(&pulseMux);
-  return value;
-}
-String number(uint64_t n) { char b[24]; snprintf(b, sizeof(b), "%llu", (unsigned long long)n); return b; }
-void replyError(int code, const String &message) {
-  server.send(code, "application/json", "{\"error\":\"" + message + "\"}");
-}
-void recover() {
-  if (!fsReady || !LittleFS.exists(Config::LOG_PATH)) return;
-  File f = LittleFS.open(Config::LOG_PATH, "r");
-  if (!f) return;
-  size_t size = f.size();
-  if (size > 512) f.seek(size - 512);
-  while (f.available()) {
-    String line = f.readStringUntil('\n');
-    unsigned long n; unsigned long long ms, pulses;
-    if (sscanf(line.c_str(), "%lu,%llu,%llu,", &n, &ms, &pulses) == 3) {
-      samples = n; recordElapsed = ms; recordPulses = pulses;
+  Journal::Header h;uint32_t size;
+  if(!Logger::readHeader(id,h,size)){error(404,"Kayıt bulunamadı veya başlığı okunamıyor.");return;}
+  if(state.recording && state.id==id)size=state.bytes; // Only export frames already committed to flash.
+  int file=open(("/littlefs"+Logger::filePath(id)).c_str(),O_RDONLY);if(file<0){error(404,"Kayıt açılamadı.");return;}
+  String name=String(h.name)+".txt";
+  server.sendHeader("Content-Disposition","attachment; filename=record-"+String(id)+".txt; filename*=UTF-8''"+encoded(name));
+  server.sendHeader("Cache-Control","no-store");server.setContentLength(CONTENT_LENGTH_UNKNOWN);server.send(200,"text/plain; charset=utf-8","");
+  String buffer="# flowmeter / DGTT-015S\n# name="+String(h.name)+"\n# client_time="+String(h.clientTime)+"\n# pulses_per_liter="+String(h.pulsesPerLiter,6)+"\n# power-off gaps excluded; resume markers identify interruptions\nsample,elapsed_ms,pulses,hz,flow_l_min,volume_l\n";
+  lseek(file,sizeof(h),SEEK_SET);Journal::Frame frame,last={};bool any=false;
+  for(size_t offset=sizeof(h);offset+sizeof(frame)<=size;offset+=sizeof(frame)) {
+    if(read(file,&frame,sizeof(frame))!=sizeof(frame))break;
+    if(!Journal::valid(frame) || (any&&!Journal::follows(frame,last))) {buffer+="# incomplete frame skipped\n";continue;}
+    any=true;last=frame;
+    if(frame.kind==Journal::Resume)buffer+="# resumed after interruption\n";
+    if(frame.kind==Journal::Sample || frame.kind==Journal::Stop) {
+      auto m=measure(frame.delta,frame.pulses,frame.spanUs,h.pulsesPerLiter);char line[192];
+      snprintf(line,sizeof(line),"%lu,%llu,%llu,%.4f,%.6f,%.6f\n",(unsigned long)frame.samples,
+        (unsigned long long)(frame.elapsedUs/1000),(unsigned long long)frame.pulses,m.hz,m.litersPerMinute,m.liters);buffer+=line;
     }
+    if(buffer.length()>2048){server.sendContent(buffer);buffer="";if(!server.client().connected())break;delay(1);}
   }
-  f.close();
+  if(buffer.length())server.sendContent(buffer);server.sendContent("");close(file);
 }
-void status() {
-  size_t bytes = 0;
-  if (recording) bytes = logFile.size();
-  else if (fsReady) { File f = LittleFS.open(Config::LOG_PATH, "r"); if (f) { bytes = f.size(); f.close(); } }
-  String s; s.reserve(900);
-  s = "{\"model\":\"DGTT-015S\",\"boot_id\":\"" + String((uint32_t)ESP.getEfuseMac(), HEX) + "-" + String(bootId) + "\"";
-  s += ",\"uptime_ms\":" + number(esp_timer_get_time()/1000);
-  s += ",\"pulse_pin\":4,\"pulses_per_liter\":" + String(k, 4);
-  s += ",\"pulses\":" + number(totalPulses) + ",\"hz\":" + String(live.hz, 3);
-  s += ",\"flow_l_min\":" + String(live.litersPerMinute, 4) + ",\"total_l\":" + String(live.liters, 5);
-  s += ",\"recording\":" + String(recording ? "true" : "false");
-  s += ",\"record_ms\":" + number(recording ? (esp_timer_get_time()-recordAt)/1000 : recordElapsed);
-  s += ",\"record_pulses\":" + number(recordPulses) + ",\"samples\":" + String(samples);
-  s += ",\"log_bytes\":" + String(bytes) + ",\"log_limit\":" + String(Config::MAX_LOG_BYTES);
-  s += ",\"storage_ready\":" + String(fsReady ? "true" : "false");
-  s += ",\"has_record\":" + String(fsReady && LittleFS.exists(Config::LOG_PATH) ? "true" : "false");
-  s += ",\"clients\":" + String(WiFi.softAPgetStationNum()) + ",\"error\":\"" + fault + "\"}";
-  server.sendHeader("Cache-Control", "no-store");
-  server.send(200, "application/json", s);
+void routes() {
+  server.on("/",HTTP_GET,[]{server.sendHeader("Content-Encoding","gzip");server.sendHeader("Cache-Control","no-store");server.send_P(200,"text/html; charset=utf-8",(const char*)WEB_PAGE,sizeof(WEB_PAGE));});
+  server.on("/api/data",HTTP_GET,status);
+  server.on("/api/server-info",HTTP_GET,[]{server.send(200,"application/json","{\"ip\":\"192.168.4.1\",\"port\":80,\"url\":\"http://192.168.4.1\",\"websocket_port\":81}");});
+  server.on("/api/record/start",HTTP_POST,[]{action(Logger::Start);});
+  server.on("/api/record/stop",HTTP_POST,[]{action(Logger::Stop);});
+  server.on("/api/record/download",HTTP_GET,download);
+  server.on("/api/files",HTTP_GET,[]{server.sendHeader("Cache-Control","no-store");server.send(200,"application/json",Logger::jsonFiles());});
+  server.on("/api/record/delete",HTTP_POST,[]{uint32_t id;if(server.arg("confirm")!="DELETE"||!requestedId(id)){error(400,"Silme onayı gerekli.");return;}action(Logger::Delete,0,id);});
+  server.on("/api/settings",HTTP_POST,[]{String arg=server.arg("pulses_per_liter");char *end;double k=strtod(arg.c_str(),&end);if(arg.isEmpty()||*end){error(400,"Geçersiz kalibrasyon.");return;}action(Logger::Calibration,k);});
+  server.onNotFound([]{if(server.uri().startsWith("/api/")){error(404,"İşlem bulunamadı.");return;}server.sendHeader("Location","http://192.168.4.1/");server.send(302,"text/plain","");});
 }
-void finish(const String &reason) {
-  if (logFile) { logFile.flush(); logFile.close(); }
-  recording = false;
-  fault = reason;
+esp_err_t socketHandler(httpd_req_t *req) {
+  if(req->method==HTTP_GET)return ESP_OK;
+  httpd_ws_frame_t frame={};esp_err_t rc=httpd_ws_recv_frame(req,&frame,0);if(rc!=ESP_OK)return rc;
+  if(frame.len>128)return ESP_FAIL;
+  uint8_t payload[129]={};frame.payload=payload;return httpd_ws_recv_frame(req,&frame,128);
 }
-void writeSample(int64_t now) {
-  uint32_t count = counter();
-  recordPulses += uint32_t(count - recordCounter);
-  Measurement m = measure(uint32_t(count-recordCounter), recordPulses, now-recordSampleAt, k);
-  recordCounter = count; recordSampleAt = now;
-  recordElapsed = (now-recordAt)/1000;
-  char line[180];
-  int len = snprintf(line, sizeof(line), "%lu,%llu,%llu,%.3f,%.5f,%.6f\n", (unsigned long)(samples+1),
-    (unsigned long long)recordElapsed, (unsigned long long)recordPulses, m.hz, m.litersPerMinute, m.liters);
-  if (logFile.size() + len > Config::MAX_LOG_BYTES) { finish("Storage limit reached; recording stopped."); return; }
-  if (logFile.write((const uint8_t*)line, len) != size_t(len)) { finish("Write failed; recording stopped."); return; }
-  ++samples;
-  logFile.flush();
+void push(void *) {
+  String body=dataJson();size_t count=6;int clients[6];
+  if(httpd_get_client_list(pushServer,&count,clients)==ESP_OK)for(size_t i=0;i<count;i++) {
+    if(httpd_ws_get_fd_info(pushServer,clients[i])!=HTTPD_WS_CLIENT_WEBSOCKET)continue;
+    httpd_ws_frame_t frame={};frame.type=HTTPD_WS_TYPE_TEXT;frame.payload=(uint8_t*)body.c_str();frame.len=body.length();
+    if(httpd_ws_send_frame_async(pushServer,clients[i],&frame)!=ESP_OK)httpd_sess_trigger_close(pushServer,clients[i]);
+  }
+  pushPending=false;
 }
-void setupRoutes() {
-  server.on("/", HTTP_GET, [] {
-    server.sendHeader("Content-Encoding", "gzip");
-    server.send_P(200, "text/html; charset=utf-8", (const char*)WEB_PAGE, sizeof(WEB_PAGE));
-  });
-  server.on("/api/data", HTTP_GET, status);
-  server.on("/api/server-info", HTTP_GET, [] { server.send(200,"application/json", "{\"ip\":\"192.168.4.1\",\"port\":80,\"url\":\"http://192.168.4.1\"}"); });
-  server.on("/api/storage/init", HTTP_POST, [] {
-    if (fsReady) { status(); return; }
-    if (server.arg("confirm") != "FORMAT") { replyError(400,"Initialization confirmation required."); return; }
-    fsReady = LittleFS.format() && LittleFS.begin(false);
-    if (!fsReady) { replyError(500,"Storage initialization failed."); return; }
-    fault = ""; status();
-  });
-  server.on("/api/record/start", HTTP_POST, [] {
-    if (recording) { status(); return; }
-    if (!fsReady) { replyError(503,"Initialize storage first."); return; }
-    if (LittleFS.exists(Config::LOG_PATH)) { replyError(409,"Download and delete the previous recording first."); return; }
-    String label = server.arg("label");
-    String stamp = server.arg("client_time");
-    if (label.length()>64 || stamp.length()>32 || label.indexOf('\n')>=0 || label.indexOf('\r')>=0 || stamp.indexOf('\n')>=0 || stamp.indexOf('\r')>=0) { replyError(400,"Invalid recording label or time."); return; }
-    logFile = LittleFS.open(Config::TEMP_PATH,"w");
-    if (!logFile) { replyError(500,"Cannot create recording."); return; }
-    String header = "# flowmeter / DGTT-015S\n# label=" + label + "\n# client_time=" + stamp + "\n# time_source=browser (unverified); elapsed time is monotonic\n# pulses_per_liter=" + String(k,6) + "\n# gpio=4; edge=falling; filter_us=100\nsample,elapsed_ms,pulses,hz,flow_l_min,volume_l\n";
-    bool ok = logFile.print(header) == header.length();
-    logFile.close();
-    if (!ok || !LittleFS.rename(Config::TEMP_PATH,Config::LOG_PATH)) { replyError(500,"Cannot initialize recording."); return; }
-    logFile = LittleFS.open(Config::LOG_PATH,"a");
-    if (!logFile) { replyError(500,"Cannot open recording."); return; }
-    samples=0; recordPulses=0; recordElapsed=0; recordCounter=counter();
-    recordAt=recordSampleAt=esp_timer_get_time(); recording=true; fault=""; status();
-  });
-  server.on("/api/record/stop", HTTP_POST, [] {
-    if (recording) { writeSample(esp_timer_get_time()); if(recording) finish(""); }
-    status();
-  });
-  server.on("/api/record/delete", HTTP_POST, [] {
-    if (recording) { replyError(409,"Stop recording first."); return; }
-    if (!fsReady) { replyError(503,"Storage unavailable."); return; }
-    if (server.arg("confirm")!="DELETE") { replyError(400,"Deletion confirmation required."); return; }
-    if (LittleFS.exists(Config::LOG_PATH) && !LittleFS.remove(Config::LOG_PATH)) { replyError(500,"Cannot delete recording."); return; }
-    samples=0; recordElapsed=recordPulses=0; fault=""; status();
-  });
-  server.on("/api/record/download", HTTP_GET, [] {
-    if (recording) { replyError(409,"Stop recording before downloading."); return; }
-    if (!fsReady) { replyError(503,"Storage unavailable."); return; }
-    File f=LittleFS.open(Config::LOG_PATH,"r");
-    if (!f) { replyError(404,"No recording."); return; }
-    server.sendHeader("Content-Disposition","attachment; filename=flowmeter.txt");
-    server.sendHeader("Cache-Control","no-store");
-    server.streamFile(f,"text/plain; charset=utf-8"); f.close();
-  });
-  server.on("/api/settings", HTTP_POST, [] {
-    if (recording) { replyError(409,"Stop recording before changing calibration."); return; }
-    String value=server.arg("pulses_per_liter"); char *end;
-    double next=strtod(value.c_str(),&end);
-    if(value.isEmpty() || *end || !isfinite(next) || next<1 || next>100000) { replyError(400,"Calibration must be between 1 and 100000 pulse/L."); return; }
-    if (prefs.putDouble("k",next)!=sizeof(double)) { replyError(500,"Cannot save calibration."); return; }
-    k=next; live=measure(0,totalPulses,0,k); status();
-  });
-  server.onNotFound([] {
-    if (server.uri().startsWith("/api/")) { replyError(404,"Unknown endpoint or method."); return; }
-    server.sendHeader("Location","http://192.168.4.1/"); server.send(302,"text/plain","");
-  });
+void broadcast(void *) {
+  for(;;){if(pushServer&&!pushPending.exchange(true)){if(httpd_queue_work(pushServer,push,nullptr)!=ESP_OK)pushPending=false;}vTaskDelay(pdMS_TO_TICKS(Config::LIVE_MS));}
 }
 void setup() {
-  Serial.begin(115200);
-  bootId = esp_random();
-  Serial.printf("[boot] reset_reason=%d\n", int(esp_reset_reason()));
-  pinMode(Config::PULSE_PIN,INPUT_PULLUP);
-  attachInterrupt(digitalPinToInterrupt(Config::PULSE_PIN),onPulse,FALLING);
-  Serial.println("[boot] opening preferences");
-  prefs.begin("flowmeter",false);
-  k=prefs.getDouble("k",Config::PULSES_PER_LITER);
-  if(!isfinite(k)||k<1||k>100000) k=Config::PULSES_PER_LITER;
-  Serial.println("[boot] mounting storage");
-  fsReady=LittleFS.begin(false); // Never automatically format an existing recording.
-  recover();
-  Serial.printf("[boot] storage=%s; starting access point\n", fsReady ? "ready" : "uninitialized");
-  WiFi.persistent(false);
-  WiFi.mode(WIFI_AP);
-  WiFi.setSleep(false);
+  Serial.begin(115200);bootId=esp_random();Serial.printf("[boot] reset=%d\n",int(esp_reset_reason()));
+  WiFi.persistent(false);WiFi.mode(WIFI_AP);WiFi.setSleep(false);
   WiFi.softAPConfig(IPAddress(192,168,4,1),IPAddress(192,168,4,1),IPAddress(255,255,255,0));
-  apStarted = WiFi.softAP(Config::AP_SSID,Config::AP_PASSWORD,Config::AP_CHANNEL,0,4);
-  bool powerSet = WiFi.setTxPower(static_cast<wifi_power_t>(Config::AP_TX_POWER));
-  esp_err_t protocolSet = esp_wifi_set_protocol(WIFI_IF_AP, WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N);
-  Serial.printf("[wifi] tx_power_set=%d tx_power_qdbm=%d protocol_result=%d channel=%u hidden=0\n",
-    powerSet, int(WiFi.getTxPower()), int(protocolSet), Config::AP_CHANNEL);
-  Serial.printf("[wifi] started=%d ssid=%s ip=%s\n", apStarted, Config::AP_SSID, WiFi.softAPIP().toString().c_str());
-  dns.start(53,"*",WiFi.softAPIP());
-  setupRoutes(); server.begin(); sampleAt=esp_timer_get_time();
-  Serial.println("FLOWMETER-C3: http://192.168.4.1");
+  apStarted=WiFi.softAP(Config::AP_SSID,Config::AP_PASSWORD,Config::AP_CHANNEL,0,4);
+  WiFi.setTxPower(static_cast<wifi_power_t>(Config::AP_TX_POWER));
+  esp_wifi_set_protocol(WIFI_IF_AP,WIFI_PROTOCOL_11B|WIFI_PROTOCOL_11G|WIFI_PROTOCOL_11N);
+  dns.start(53,"*",WiFi.softAPIP());routes();server.begin();Logger::begin();
+  httpd_config_t cfg=HTTPD_DEFAULT_CONFIG();cfg.server_port=81;cfg.max_open_sockets=6;cfg.max_uri_handlers=2;cfg.lru_purge_enable=true;cfg.send_wait_timeout=1;cfg.recv_wait_timeout=1;
+  if(httpd_start(&pushServer,&cfg)==ESP_OK){httpd_uri_t uri={};uri.uri="/telemetry-ws";uri.method=HTTP_GET;uri.handler=socketHandler;uri.is_websocket=true;httpd_register_uri_handler(pushServer,&uri);xTaskCreate(broadcast,"live-push",4096,nullptr,1,nullptr);}
+  Serial.printf("[wifi] ap=%d channel=%u power=%d ip=%s live_ms=%lu log_ms=%lu\n",apStarted,Config::AP_CHANNEL,int(WiFi.getTxPower()),WiFi.softAPIP().toString().c_str(),(unsigned long)Config::LIVE_MS,(unsigned long)Config::RECORD_MS);
 }
 void loop() {
-  int64_t now=esp_timer_get_time();
-  if (now-healthAt >= 3000000) {
-    healthAt=now;
-    Serial.printf("[health] uptime=%llu ap=%d mode=%d ip=%s clients=%u heap=%u storage=%d\n",
-      (unsigned long long)(now/1000000), apStarted, int(WiFi.getMode()),
-      WiFi.softAPIP().toString().c_str(), WiFi.softAPgetStationNum(), ESP.getFreeHeap(), fsReady);
-    wifi_config_t actual = {};
-    esp_err_t result = esp_wifi_get_config(WIFI_IF_AP, &actual);
-    Serial.printf("[radio] config_result=%d ssid=%.*s channel=%u hidden=%u power_qdbm=%d mac=%s\n",
-      int(result), actual.ap.ssid_len, (const char*)actual.ap.ssid, actual.ap.channel, actual.ap.ssid_hidden,
-      int(WiFi.getTxPower()), WiFi.softAPmacAddress().c_str());
-  }
-  if(now-sampleAt>=Config::SAMPLE_MS*1000LL) {
-    uint32_t count=counter(), delta=count-previousCounter;
-    previousCounter=count; totalPulses+=delta;
-    live=measure(delta,totalPulses,now-sampleAt,k); sampleAt=now;
-  }
-  if(recording && now-recordSampleAt>=Config::SAMPLE_MS*1000LL) writeSample(now);
-  dns.processNextRequest(); server.handleClient(); delay(1);
+  static int64_t healthAt=0;int64_t now=esp_timer_get_time();
+  if(now-healthAt>=3000000){healthAt=now;auto s=Logger::snapshot();Serial.printf("[health] uptime=%llu ap=%d clients=%u storage=%d ready=%d recording=%d samples=%lu commit_us=%lu error=%s\n",(unsigned long long)(now/1000000),apStarted,WiFi.softAPgetStationNum(),s.storageReady,s.ready,s.recording,(unsigned long)s.samples,(unsigned long)s.commitUs,s.error);}
+  dns.processNextRequest();server.handleClient();delay(1);
 }
