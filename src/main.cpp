@@ -6,6 +6,7 @@
 #include <Preferences.h>
 #include <esp_timer.h>
 #include <esp_system.h>
+#include <esp_wifi.h>
 #include "config.h"
 #include "measurement.h"
 #include "web_page.h"
@@ -179,9 +180,15 @@ void setup() {
   fsReady=LittleFS.begin(false); // Never automatically format an existing recording.
   recover();
   Serial.printf("[boot] storage=%s; starting access point\n", fsReady ? "ready" : "uninitialized");
+  WiFi.persistent(false);
   WiFi.mode(WIFI_AP);
+  WiFi.setSleep(false);
   WiFi.softAPConfig(IPAddress(192,168,4,1),IPAddress(192,168,4,1),IPAddress(255,255,255,0));
-  apStarted = WiFi.softAP(Config::AP_SSID,Config::AP_PASSWORD);
+  apStarted = WiFi.softAP(Config::AP_SSID,Config::AP_PASSWORD,Config::AP_CHANNEL,0,4);
+  bool powerSet = WiFi.setTxPower(static_cast<wifi_power_t>(Config::AP_TX_POWER));
+  esp_err_t protocolSet = esp_wifi_set_protocol(WIFI_IF_AP, WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N);
+  Serial.printf("[wifi] tx_power_set=%d tx_power_qdbm=%d protocol_result=%d channel=%u hidden=0\n",
+    powerSet, int(WiFi.getTxPower()), int(protocolSet), Config::AP_CHANNEL);
   Serial.printf("[wifi] started=%d ssid=%s ip=%s\n", apStarted, Config::AP_SSID, WiFi.softAPIP().toString().c_str());
   dns.start(53,"*",WiFi.softAPIP());
   setupRoutes(); server.begin(); sampleAt=esp_timer_get_time();
@@ -194,6 +201,11 @@ void loop() {
     Serial.printf("[health] uptime=%llu ap=%d mode=%d ip=%s clients=%u heap=%u storage=%d\n",
       (unsigned long long)(now/1000000), apStarted, int(WiFi.getMode()),
       WiFi.softAPIP().toString().c_str(), WiFi.softAPgetStationNum(), ESP.getFreeHeap(), fsReady);
+    wifi_config_t actual = {};
+    esp_err_t result = esp_wifi_get_config(WIFI_IF_AP, &actual);
+    Serial.printf("[radio] config_result=%d ssid=%.*s channel=%u hidden=%u power_qdbm=%d mac=%s\n",
+      int(result), actual.ap.ssid_len, (const char*)actual.ap.ssid, actual.ap.channel, actual.ap.ssid_hidden,
+      int(WiFi.getTxPower()), WiFi.softAPmacAddress().c_str());
   }
   if(now-sampleAt>=Config::SAMPLE_MS*1000LL) {
     uint32_t count=counter(), delta=count-previousCounter;
