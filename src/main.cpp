@@ -16,6 +16,7 @@ File logFile;
 bool fsReady = false, recording = false;
 double k = Config::PULSES_PER_LITER;
 String fault;
+uint32_t bootId = 0;
 portMUX_TYPE pulseMux = portMUX_INITIALIZER_UNLOCKED;
 volatile uint32_t pulseCounter = 0, lastEdge = 0;
 uint32_t previousCounter = 0, recordCounter = 0, samples = 0;
@@ -62,7 +63,7 @@ void status() {
   if (recording) bytes = logFile.size();
   else if (fsReady) { File f = LittleFS.open(Config::LOG_PATH, "r"); if (f) { bytes = f.size(); f.close(); } }
   String s; s.reserve(900);
-  s = "{\"model\":\"DGTT-015S\",\"boot_id\":\"" + String((uint32_t)ESP.getEfuseMac(), HEX) + "-" + String(esp_random()) + "\"";
+  s = "{\"model\":\"DGTT-015S\",\"boot_id\":\"" + String((uint32_t)ESP.getEfuseMac(), HEX) + "-" + String(bootId) + "\"";
   s += ",\"uptime_ms\":" + number(esp_timer_get_time()/1000);
   s += ",\"pulse_pin\":4,\"pulses_per_liter\":" + String(k, 4);
   s += ",\"pulses\":" + number(totalPulses) + ",\"hz\":" + String(live.hz, 3);
@@ -163,6 +164,7 @@ void setupRoutes() {
 }
 void setup() {
   Serial.begin(115200);
+  bootId = esp_random();
   pinMode(Config::PULSE_PIN,INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(Config::PULSE_PIN),onPulse,FALLING);
   prefs.begin("flowmeter",false);
