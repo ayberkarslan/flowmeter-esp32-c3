@@ -35,3 +35,7 @@ ESP32 GPIO'ları 3,3 V mantıkla çalışır. 5 V sensör beslemesi GPIO'ya bağ
 Sensör harici 5/12/24 V ile beslenecekse kırmızı harici +, siyah harici − ve ESP GND aynı noktaya bağlanır; ESP'yi USB besler. **Harici 12/24 V'u ESP'nin 5V veya 3V3 pinine verme.** NPN sinyal pull-up'ı yine yalnızca 3V3'e gider. Uzun/endüstriyel kabloda gürültü için uygun izolasyon veya sinyal şartlandırma gerekebilir; bu basit şema kısa kablolu masaüstü ilk kurulum içindir.
 
 Soldaki parçanın `3/4"×3/8"`, ASTM/AISI/ASME yazıları mekanik bağlantı ve malzeme bilgileri; elektrik pin sırasını belirtmez. Akış yönünde sensör gövdesindeki oku izle. Basınç ve sıcaklık sınırları için kendi sensör etiketini/sertifikasını esas al; farklı katalog sürümlerindeki basınç değerleri aynı değil.
+
+## paylaşılan kart şemasındaki pinler
+
+USB soketi yukarı bakarken sağ sırada üstten: **5V, GND, 3V3, GPIO4 (D2)**. D2 bu kartın şemasında GPIO4 aliasıdır; GPIO2 değildir. Yanındaki RST yazısı reset düğmesinin etiketidir. Sensör beyazı ve 3K3 direncin bir ucu sağdaki 4. pinde birleşir; direncin diğer ucu 3. pin olan 3V3’e gider.

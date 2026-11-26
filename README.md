@@ -12,7 +12,7 @@ Kullanıcının elindeki **3K3 (3,3 kΩ) direnç uygundur**. Ayrıntılar: [bağ
 | --- | --- |
 | Kırmızı, sensör besleme + | USB'den gelen 5V pini |
 | Siyah, sensör besleme − | GND |
-| Beyaz, NPN pulse çıkışı | GPIO4 / kartın üzerindeki 4 |
+| Beyaz, NPN pulse çıkışı | GPIO4 / D2 (paylaşılan şemada sağdaki 4. pin) |
 | 3K3 direncin bir ucu | GPIO4, beyaz kablo ile aynı nokta |
 | 3K3 direncin diğer ucu | 3V3 |
 
@@ -29,7 +29,7 @@ pio device list
 pio run --target upload --upload-port /dev/ttyACM0
 ```
 
-Portu kendi kartına göre değiştir. Kart görünmüyorsa BOOT basılıyken USB'ye tak, BOOT'u bırak ve tekrar yükle. Yükleme sonrası gerekirse RESET'e bas. Kart otomatik algılanamadığı için bu çalışma sırasında **donanıma yükleme yapılmadı**.
+Portu kendi kartına göre değiştir. Kart görünmüyorsa BOOT basılıyken USB'ye tak, BOOT'u bırak ve tekrar yükle. Yükleme sonrası gerekirse RESET'e bas. Kart bu çalışma sırasında USB üzerinden algılandı ve firmware yüklemesi flash hash doğrulamasıyla tamamlandı. Seri tanılamada AP başlatma başarılı, mod AP, IP `192.168.4.1` olarak doğrulandı. Gerçek sensör ölçümü ayrıca test edilmelidir.
 
 C3 için `esp32-c3-devkitm-1` derleme profili, 4 MB flash ve yerel USB CDC ayarları kullanılır. Super Mini kartında 4 MB flash bulunduğunu doğrula. Arayüz sıkıştırılarak firmware'e gömülür; **uploadfs gerekmez**. Bölüm tablosu OTA içermez. Bölüm tablosunu değiştirmek veya tüm flash'ı silmek mevcut kayıtları kaybettirebilir.
 
@@ -102,4 +102,6 @@ Derleme araçları `.pio-core` altında tutulur. Michroma fontu referans projede
 
 Teknik dayanak: [Digital Flow üretici kataloğu, DGTT-015S bölümü](https://www.messe.de/apollo/hannover_messe_2020/obs/Binary/A1003835/1003835_02138998.pdf), [model ve kablo teknik föyü](https://image.makewebeasy.net/makeweb/0/Z7AdFybgt/Document/DGTT_015S_Specification_2025.pdf?v=202405291424), [Espressif C3 veri sayfası](https://www.espressif.com/sites/default/files/documentation/esp32-c3_datasheet_en.pdf).
 
-Kontrol sonucu: ESP32-C3 firmware derlemesi ve `scripts/check.sh` başarılı. Playwright akış testi `tests/ui.cjs` içinde hazır; bu oturumun socket/Chrome süreç kısıtı nedeniyle tarayıcı testi çalıştırılamadı. Donanım, gerçek Wi-Fi ve sensör testleri henüz yapılmadı. Yazılabilir normal bir ortamda Playwright kuruluysa `node tests/ui.cjs` ile çalıştırılır; `PLAYWRIGHT_MODULE` ve `CHROME_BIN` değişkenleriyle mevcut kurulum seçilebilir. Tarayıcı testi dosyaları ve API yanıtlarını kendi içinde karşılar; gerçek ESP API'sinin testi değildir.
+Kontrol sonucu: ESP32-C3 firmware derlemesi ve `scripts/check.sh` başarılı. Playwright akış testi `tests/ui.cjs` içinde hazır; bu oturumun socket/Chrome süreç kısıtı nedeniyle tarayıcı testi çalıştırılamadı. Donanıma yükleme ve seri port üzerinden AP başlatma kontrolü başarılı. Telefonda ağ görünürlüğü, HTTP arayüzü ve gerçek sensör ölçümü ayrı doğrulama gerektirir. Yazılabilir normal bir ortamda Playwright kuruluysa `node tests/ui.cjs` ile çalıştırılır; `PLAYWRIGHT_MODULE` ve `CHROME_BIN` değişkenleriyle mevcut kurulum seçilebilir. Tarayıcı testi dosyaları ve API yanıtlarını kendi içinde karşılar; gerçek ESP API'sinin testi değildir.
+
+Wi-Fi tanılaması: seri port 115200 baud ile her 3 saniyede `[health]` satırı verir. `ap=1 mode=2 ip=192.168.4.1` erişim noktası başlatma çağrısının başarılı olduğunu gösterir; `clients` bağlı istemci sayısıdır. Bu bilgi tek başına radyo üzerinden görünürlüğü doğrulamaz. RST veya USB yeniden takılmasında Linux port numarası değişebilir; `pio device list` ile yeni portu bul.
