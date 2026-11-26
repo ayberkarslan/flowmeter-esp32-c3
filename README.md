@@ -101,3 +101,5 @@ Bu çalışma ortamında `.git` salt okunur ve geçerli bir repo içermiyordu. C
 Derleme araçları `.pio-core` altında tutulur. Michroma fontu referans projeden alındı; lisansı `web/fonts/OFL-Michroma.txt` içindedir.
 
 Teknik dayanak: [Digital Flow üretici kataloğu, DGTT-015S bölümü](https://www.messe.de/apollo/hannover_messe_2020/obs/Binary/A1003835/1003835_02138998.pdf), [model ve kablo teknik föyü](https://image.makewebeasy.net/makeweb/0/Z7AdFybgt/Document/DGTT_015S_Specification_2025.pdf?v=202405291424), [Espressif C3 veri sayfası](https://www.espressif.com/sites/default/files/documentation/esp32-c3_datasheet_en.pdf).
+
+Kontrol sonucu: ESP32-C3 firmware derlemesi ve `scripts/check.sh` başarılı. Playwright akış testi `tests/ui.cjs` içinde hazır; bu oturumun socket/Chrome süreç kısıtı nedeniyle tarayıcı testi çalıştırılamadı. Donanım, gerçek Wi-Fi ve sensör testleri henüz yapılmadı. Yazılabilir normal bir ortamda Playwright kuruluysa `node tests/ui.cjs` ile çalıştırılır; `PLAYWRIGHT_MODULE` ve `CHROME_BIN` değişkenleriyle mevcut kurulum seçilebilir. Tarayıcı testi dosyaları ve API yanıtlarını kendi içinde karşılar; gerçek ESP API'sinin testi değildir.
