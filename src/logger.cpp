@@ -63,9 +63,9 @@ String jsonFiles() {
   if(dir) { while(auto *e=readdir(dir)) {
     unsigned long id=0; if(sscanf(e->d_name,"%8lu.bin",&id)!=1 || !id) continue;
     Journal::Header h;uint32_t bytes;
-    if(!readHeader(id,h,bytes)) continue;
+    bool ok=readHeader(id,h,bytes);
     if(comma)out+=',';comma=true;
-    out+="{\"id\":"+String(id)+",\"name\":"+quoted(String(h.name)+".txt")+",\"bytes\":"+String(bytes)+"}";
+    out+="{\"id\":"+String(id)+",\"name\":"+quoted(ok?String(h.name)+".txt":"kurtarma-"+String(id)+".bin")+",\"bytes\":"+String(bytes)+",\"raw\":"+(ok?"false":"true")+"}";
   } closedir(dir); }
   struct stat st={};if(stat("/littlefs/flowmeter.txt",&st)==0) {if(comma)out+=',';out+="{\"id\":0,\"name\":\"flowmeter.txt\",\"bytes\":"+String(st.st_size)+"}";}
   return out+"]";
@@ -79,7 +79,7 @@ static bool append(Journal::Kind kind,int64_t now) {
   f.elapsedUs=baseUs+uint64_t(now-recordAt);
   f.pulses=basePulses+(pulseTotal-sessionCounter);
   f.delta=uint32_t(f.pulses-last.pulses);f.spanUs=uint32_t(f.elapsedUs-last.elapsedUs);
-  f.samples=last.samples+(kind==Journal::Sample?1:0);Journal::seal(f);
+  f.samples=last.samples+((kind==Journal::Sample || (kind==Journal::Stop && f.spanUs>0))?1:0);Journal::seal(f);
   int64_t started=esp_timer_get_time();
   if(!syncWrite(fd,&f,sizeof(f))) { failure("Kayıt yazılamadı. Önceki veriler korunuyor.");return false; }
   state.commitUs=esp_timer_get_time()-started;last=f;state.bytes+=sizeof(f);state.totalBytes+=sizeof(f);
@@ -105,7 +105,7 @@ static bool create(const Request &request) {
   fd=open(fullPath(h.id).c_str(),O_WRONLY|O_CREAT|O_EXCL,0600);
   if(fd<0 || !syncWrite(fd,&h,sizeof(h))) {closeRecord();failure("Yeni dosya oluşturulamadı. Önceki kayıtlar korunuyor.");return false;}
   state.id=h.id;strlcpy(state.name,h.name,sizeof(state.name));state.bytes=sizeof(h);state.totalBytes+=sizeof(h);
-  state.hasRecord=true;state.recovered=false;last={};basePulses=baseUs=0;sessionCounter=pulseTotal;
+  state.hasRecord=true;state.recovered=false;last={};basePulses=baseUs=0;capture();sessionCounter=pulseTotal;
   recordAt=sampleAt=esp_timer_get_time();state.error[0]=0;
   if(!commit(Journal::Start,recordAt)) {closeRecord();return false;}
   state.recording=true;return true;
@@ -134,7 +134,7 @@ static void recover() {
   fd=open(fullPath(latest).c_str(),O_WRONLY|O_APPEND);if(fd<0){failure("Kayıt yeniden açılamadı.");return;}
   size_t remainder=(bytes-sizeof(h))%sizeof(Journal::Frame);
   if(remainder) {uint8_t padding[sizeof(Journal::Frame)]={};size_t count=sizeof(Journal::Frame)-remainder;if(!syncWrite(fd,padding,count)){closeRecord();failure("Kayıt kurtarma yazımı başarısız.");return;}state.bytes+=count;state.totalBytes+=count;}
-  state.k=h.pulsesPerLiter;baseUs=last.elapsedUs;basePulses=last.pulses;sessionCounter=pulseTotal;recordAt=sampleAt=esp_timer_get_time();
+  state.k=h.pulsesPerLiter;baseUs=last.elapsedUs;basePulses=last.pulses;capture();sessionCounter=pulseTotal;recordAt=sampleAt=esp_timer_get_time();
   if(commit(Journal::Resume,recordAt)) {state.recording=true;state.recovered=true;} else closeRecord();
 }
 static Result handle(const Request &r) {

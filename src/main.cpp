@@ -52,6 +52,10 @@ String encoded(const String &name) {String out;for(unsigned char c:name){if(isal
 void download() {
   uint32_t id;if(!requestedId(id)){error(400,"Geçersiz dosya.");return;}
   auto state=Logger::snapshot();
+  if(id && server.arg("raw")=="1") {
+    File f=LittleFS.open(Logger::filePath(id),"r");if(!f){error(404,"Dosya bulunamadı.");return;}
+    server.sendHeader("Content-Disposition","attachment; filename=recovery-"+String(id)+".bin");server.streamFile(f,"application/octet-stream");f.close();return;
+  }
   if(!id) {
     File f=LittleFS.open(Config::LOG_PATH,"r");if(!f){error(404,"Kayıt bulunamadı.");return;}
     server.sendHeader("Content-Disposition","attachment; filename=flowmeter.txt");server.streamFile(f,"text/plain; charset=utf-8");f.close();return;
@@ -70,7 +74,7 @@ void download() {
     if(!Journal::valid(frame) || (any&&!Journal::follows(frame,last))) {buffer+="# incomplete frame skipped\n";continue;}
     any=true;last=frame;
     if(frame.kind==Journal::Resume)buffer+="# resumed after interruption\n";
-    if(frame.kind==Journal::Sample || frame.kind==Journal::Stop) {
+    if(frame.kind==Journal::Sample || (frame.kind==Journal::Stop && frame.spanUs>0)) {
       auto m=measure(frame.delta,frame.pulses,frame.spanUs,h.pulsesPerLiter);char line[192];
       snprintf(line,sizeof(line),"%lu,%llu,%llu,%.4f,%.6f,%.6f\n",(unsigned long)frame.samples,
         (unsigned long long)(frame.elapsedUs/1000),(unsigned long long)frame.pulses,m.hz,m.litersPerMinute,m.liters);buffer+=line;

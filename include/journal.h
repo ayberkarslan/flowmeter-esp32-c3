@@ -40,7 +40,7 @@ inline bool valid(const Frame &f) {
   return f.kind >= Start && f.kind <= Resume && f.crc == crc32(&f, offsetof(Frame, crc));
 }
 inline bool follows(const Frame &next, const Frame &last) {
-  return valid(next) && next.sequence == last.sequence+1 && next.elapsedUs >= last.elapsedUs &&
+  return valid(next) && next.sequence > last.sequence && next.elapsedUs >= last.elapsedUs &&
     next.pulses >= last.pulses && next.samples >= last.samples;
 }
 }
