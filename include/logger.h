@@ -1,0 +1,22 @@
+#pragma once
+#include <Arduino.h>
+#include "journal.h"
+
+namespace Logger {
+struct State {
+  bool ready, storageReady, recording, hasRecord, recovered;
+  uint32_t id, samples, bytes, totalBytes, liveSequence, commitUs;
+  uint64_t pulses, recordPulses, recordUs;
+  double hz, flow, liters, k;
+  char name[80], error[144];
+};
+enum Operation { Start, Stop, Delete, Calibration };
+struct Result { uint32_t token; int code; char error[144]; };
+void begin();
+State snapshot();
+Result command(Operation operation, const String &name="", const String &time="", double k=0, uint32_t id=0);
+String filePath(uint32_t id);
+// id=0 preserves the original firmware's /flowmeter.txt.
+bool readHeader(uint32_t id, Journal::Header &header, uint32_t &bytes);
+String jsonFiles();
+}
