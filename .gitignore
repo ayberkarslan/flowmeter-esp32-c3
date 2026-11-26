@@ -1,0 +1,7 @@
+.pio/
+.pio-core/
+__pycache__/
+include/web_page.h
+artifacts/
+node_modules/
+.local-git/
