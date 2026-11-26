@@ -4,7 +4,7 @@
 #include "json.h"
 #include <LittleFS.h>
 #include <Preferences.h>
-#include <driver/pcnt.h>
+#include <driver/gpio.h>
 #include <esp_partition.h>
 #include <esp_timer.h>
 #include <fcntl.h>
@@ -20,7 +20,15 @@ static Preferences prefs;
 static int fd=-1;
 static Journal::Frame last={};
 static uint32_t nextId=1;
-static int16_t previous=0;
+static uint32_t previous=0;
+static volatile uint32_t edges=0, lastEdge=0;
+static portMUX_TYPE edgeMux=portMUX_INITIALIZER_UNLOCKED;
+static void IRAM_ATTR onPulse(void *) {
+  uint32_t now=uint32_t(esp_timer_get_time());
+  portENTER_CRITICAL_ISR(&edgeMux);
+  if(uint32_t(now-lastEdge)>=Config::MIN_PULSE_US){++edges;lastEdge=now;}
+  portEXIT_CRITICAL_ISR(&edgeMux);
+}
 static uint64_t pulseTotal=0, basePulses=0, baseUs=0;
 static int64_t recordAt=0, sampleAt=0;
 static uint64_t sessionCounter=0;
@@ -78,10 +86,8 @@ static bool append(Journal::Kind kind,int64_t now) {
   state.samples=f.samples;state.recordPulses=f.pulses;state.recordUs=f.elapsedUs;sampleAt=now;return true;
 }
 static void capture() {
-  int16_t value=0;
-  pcnt_get_counter_value(PCNT_UNIT_0,&value);
-  int delta=value-previous;if(delta<0)delta+=30000;
-  previous=value;pulseTotal+=delta;
+  portENTER_CRITICAL(&edgeMux);uint32_t value=edges;portEXIT_CRITICAL(&edgeMux);
+  pulseTotal+=uint32_t(value-previous);previous=value;
 }
 static bool commit(Journal::Kind kind,int64_t now) {
   capture();
@@ -151,12 +157,12 @@ static Result handle(const Request &r) {
   if(result.code!=200)strlcpy(result.error,state.error,sizeof(result.error));publish();return result;
 }
 static void worker(void *) {
-  pcnt_config_t pc={};pc.pulse_gpio_num=Config::PULSE_PIN;pc.ctrl_gpio_num=PCNT_PIN_NOT_USED;
-  pc.channel=PCNT_CHANNEL_0;pc.unit=PCNT_UNIT_0;pc.pos_mode=PCNT_COUNT_DIS;pc.neg_mode=PCNT_COUNT_INC;
-  pc.lctrl_mode=PCNT_MODE_KEEP;pc.hctrl_mode=PCNT_MODE_KEEP;pc.counter_h_lim=30000;pc.counter_l_lim=-1;
   pinMode(Config::PULSE_PIN,INPUT_PULLUP);
-  if(pcnt_unit_config(&pc)!=ESP_OK || pcnt_set_filter_value(PCNT_UNIT_0,Config::PULSE_FILTER_CYCLES)!=ESP_OK) {failure("Pulse sayacı başlatılamadı.");state.ready=true;publish();vTaskDelete(nullptr);return;}
-  pcnt_filter_enable(PCNT_UNIT_0);pcnt_counter_clear(PCNT_UNIT_0);pcnt_counter_resume(PCNT_UNIT_0);
+  if(gpio_install_isr_service(ESP_INTR_FLAG_IRAM)!=ESP_OK ||
+     gpio_set_intr_type(gpio_num_t(Config::PULSE_PIN),GPIO_INTR_NEGEDGE)!=ESP_OK ||
+     gpio_isr_handler_add(gpio_num_t(Config::PULSE_PIN),onPulse,nullptr)!=ESP_OK) {
+    failure("Pulse sayacı başlatılamadı.");state.ready=true;publish();vTaskDelete(nullptr);return;
+  }
   prefs.begin("flowmeter",false);state.k=prefs.getDouble("k",Config::PULSES_PER_LITER);if(!isfinite(state.k)||state.k<1||state.k>100000)state.k=Config::PULSES_PER_LITER;
   state.storageReady=LittleFS.begin(false);
   if(!state.storageReady && blankPartition()) state.storageReady=LittleFS.format() && LittleFS.begin(false);
