@@ -11,6 +11,10 @@ DGTT-015S + ESP32-C3 Super Mini için Wi-Fi ve USB üzerinden aynı arayüz, cih
 - Kayıt sürerken kartın GPIO8'e bağlı aktif-düşük durum LED'i yanıp söner; hata halinde daha hızlı yanıp söner. Farklı kartta `STATUS_LED_PIN=-1` ile devre dışı bırakılabilir.
 - BOOT'u güç verirken veya RST'ye basarken basılı tutmak yükleme moduna sokabilir; kayıt için kart çalışırken kısa bas.
 
+Ana grafiğin üstündeki **Kayıt seç** listesinden kayıt seç: grafik ve üstteki sayısal değerler seçilen örneği gösterir. Grafikte imleci/parmağını gezdirerek o andaki debi, hacim, Hz ve pulse değerini incele; **Canlı** ile canlı ölçüme dön. Toplam süre, hacim, ortalama ve en yüksek debi aynı grafik alanında gösterilir. Dosya indirme/yükleme veya ayrı grafik penceresi gerekmez.
+
+USB/localhost arayüzü `records` klasörünü otomatik tarar; ESP bağlı olmasa da PC kayıtları incelenebilir. Aynı kaydın yedek sürümleri tek satırda gruplanır: en yeni tam kopya, yoksa canlı yedek, yoksa anlık kopya seçilir. Liste iki saniyede bir yenilenir; büyüyen canlı kaydın grafiği de güncellenir. Wi-Fi arayüzünde liste ESP belleğindeki dosyalardan gelir. PC kayıt uçları: `GET /api/pc/records`, `GET /api/pc/record?key=...`; yalnızca ayarlı yedek klasörünün içindeki TXT/CSV dosyaları okunabilir.
+
 Canlı değerlerde birim değiştirmek için sayıya dokun. Kalibrasyon, dosyalar, saat durumu ve bağlantı bilgisi **Ayarlar** penceresindedir. Aynı isimli kayıtlar farklı numarayla saklanır; otomatik silme/üzerine yazma yoktur.
 
 ## bağlantı ve pinler
