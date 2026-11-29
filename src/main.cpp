@@ -104,12 +104,13 @@ void broadcast(void *) {
 }
 void setup() {
   Serial.setTxBufferSize(4096);Serial.begin(115200);bootId=esp_random();Serial.printf("[boot] reset=%d\n",int(esp_reset_reason()));
+  Logger::begin();
   WiFi.persistent(false);WiFi.mode(WIFI_AP);WiFi.setSleep(false);
   WiFi.softAPConfig(IPAddress(192,168,4,1),IPAddress(192,168,4,1),IPAddress(255,255,255,0));
   apStarted=WiFi.softAP(Config::AP_SSID,Config::AP_PASSWORD,Config::AP_CHANNEL,0,4);
   WiFi.setTxPower(static_cast<wifi_power_t>(Config::AP_TX_POWER));
   esp_wifi_set_protocol(WIFI_IF_AP,WIFI_PROTOCOL_11B|WIFI_PROTOCOL_11G|WIFI_PROTOCOL_11N);
-  dns.start(53,"*",WiFi.softAPIP());routes();server.begin();Logger::begin();
+  dns.start(53,"*",WiFi.softAPIP());routes();server.begin();
   httpd_config_t cfg=HTTPD_DEFAULT_CONFIG();cfg.server_port=81;cfg.max_open_sockets=6;cfg.max_uri_handlers=2;cfg.lru_purge_enable=true;cfg.send_wait_timeout=1;cfg.recv_wait_timeout=1;
   if(httpd_start(&pushServer,&cfg)==ESP_OK){httpd_uri_t uri={};uri.uri="/telemetry-ws";uri.method=HTTP_GET;uri.handler=socketHandler;uri.is_websocket=true;httpd_register_uri_handler(pushServer,&uri);xTaskCreate(broadcast,"live-push",4096,nullptr,1,nullptr);}
   Serial.printf("[wifi] ap=%d channel=%u power=%d ip=%s live_ms=%lu log_ms=%lu\n",apStarted,Config::AP_CHANNEL,int(WiFi.getTxPower()),WiFi.softAPIP().toString().c_str(),(unsigned long)Config::LIVE_MS,(unsigned long)Config::RECORD_MS);

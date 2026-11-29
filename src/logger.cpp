@@ -33,7 +33,7 @@ static void IRAM_ATTR onPulse(void *) {
   portEXIT_CRITICAL_ISR(&edgeMux);
 }
 static uint64_t pulseTotal=0, basePulses=0, baseUs=0;
-static int64_t recordAt=0, sampleAt=0;
+static int64_t recordAt=0, sampleAt=0,captureStartedAt=0;
 static uint64_t sessionCounter=0;
 struct Request { uint32_t token; Operation op; char name[64], time[32]; double k; uint32_t id; };
 static QueueHandle_t commands, results, events;
@@ -157,8 +157,8 @@ static void recover() {
   fd=open(fullPath(latest).c_str(),O_WRONLY|O_APPEND);if(fd<0){failure("Kayıt yeniden açılamadı.");return;}
   size_t remainder=(bytes-sizeof(h))%sizeof(Journal::Frame);
   if(remainder) {uint8_t padding[sizeof(Journal::Frame)]={};size_t count=sizeof(Journal::Frame)-remainder;if(!syncWrite(fd,padding,count)){closeRecord();failure("Kayıt kurtarma yazımı başarısız.");return;}state.bytes+=count;state.totalBytes+=count;}
-  state.k=h.pulsesPerLiter;baseUs=last.elapsedUs;basePulses=last.pulses;capture();sessionCounter=pulseTotal;recordAt=sampleAt=esp_timer_get_time();
-  if(commit(Journal::Resume,recordAt) && clockAnchor()) {state.recording=true;state.recovered=true;} else closeRecord();
+  state.k=h.pulsesPerLiter;baseUs=last.elapsedUs;basePulses=last.pulses;capture();sessionCounter=0;recordAt=captureStartedAt;sampleAt=esp_timer_get_time();
+  if(commit(Journal::Resume,esp_timer_get_time()) && clockAnchor()) {state.recording=true;state.recovered=true;} else closeRecord();
 }
 static Result handle(const Request &r) {
   Result result={};result.token=r.token;result.code=200;
@@ -188,6 +188,7 @@ static void worker(void *) {
      gpio_isr_handler_add(gpio_num_t(Config::PULSE_PIN),onPulse,nullptr)!=ESP_OK) {
     failure("Pulse sayacı başlatılamadı.");state.ready=true;publish();vTaskDelete(nullptr);return;
   }
+  captureStartedAt=esp_timer_get_time();
   prefs.begin("flowmeter",false);state.k=prefs.getDouble("k",Config::PULSES_PER_LITER);if(!isfinite(state.k)||state.k<1||state.k>100000)state.k=Config::PULSES_PER_LITER;
   state.storageReady=LittleFS.begin(false);
   if(!state.storageReady && blankPartition()) state.storageReady=LittleFS.format() && LittleFS.begin(false);
@@ -229,7 +230,8 @@ void begin() { commands=xQueueCreate(2,sizeof(Request));results=xQueueCreate(1,s
 bool popEvent(Event &event){return events && xQueueReceive(events,&event,0)==pdTRUE;}
 Result command(Operation op,const String &name,const String &time,double k,uint32_t id) {
   Result fail={};fail.code=503;strlcpy(fail.error,"Cihaz hazırlanıyor; tekrar deneyin.",sizeof(fail.error));
-  if(!snapshot().ready || xSemaphoreTake(gate,0)!=pdTRUE)return fail;
+  auto current=snapshot();if(!current.ready || !current.storageReady){if(current.error[0])strlcpy(fail.error,current.error,sizeof(fail.error));return fail;}
+  if(xSemaphoreTake(gate,0)!=pdTRUE)return fail;
   static uint32_t token=0;Request r={};r.token=++token;r.op=op;r.k=k;r.id=id;
   if(name.length()>=sizeof(r.name)||time.length()>=sizeof(r.time)){xSemaphoreGive(gate);fail.code=400;strlcpy(fail.error,"Dosya adı çok uzun.",sizeof(fail.error));return fail;}
   strlcpy(r.name,name.c_str(),sizeof(r.name));strlcpy(r.time,time.c_str(),sizeof(r.time));

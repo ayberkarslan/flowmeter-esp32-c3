@@ -27,7 +27,7 @@ bool LogExport::next(String &chunk) {
     Journal::Frame f;
     if(::read(fd,&f,sizeof(f))!=sizeof(f)){error="Dosya okuması yarıda kesildi.";close();return false;}
     offset+=sizeof(f);
-    if(!Journal::valid(f)||(!any && f.kind!=Journal::Start)||(any&&!Journal::follows(f,last))){chunk+="# incomplete frame skipped\n";continue;}
+    if(!Journal::valid(f)||(!any && f.kind!=Journal::Start)||(any&&!Journal::follows(f,last))){timeline.epoch=0;chunk+="# incomplete frame skipped; UTC invalid until next clock anchor\n";continue;}
     any=true;last=f;timeline.apply(f);
     if(f.kind==Journal::Resume)chunk+="# resumed after interruption; wall clock must be synchronized again\n";
     if(f.kind==Journal::Clock)chunk+=Journal::clockEpoch(f)?"# clock synchronized\n":"# clock unsynchronized\n";
