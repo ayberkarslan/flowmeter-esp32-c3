@@ -2,6 +2,8 @@
 set -eu
 cd "$(dirname "$0")/.."
 node --check web/app.js
+node --check web/analysis.js
+node tests/analysis.cjs
 node tests/ui.cjs
 python3 tests/test_usb_ui.py
 g++ -std=c++11 -Wall -Wextra -Werror -Iinclude tests/measurement.cpp -o /tmp/flowmeter-measurement-test

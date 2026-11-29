@@ -29,6 +29,33 @@ class BackupsTest(unittest.TestCase):
         self.assertEqual(usb.ws_frame('x'*200)[:4],b'\x81\x7e\x00\xc8')
         self.assertEqual(usb.ws_frame('x'*70000)[1],127)
 
+class CatalogTest(unittest.TestCase):
+    def test_prefers_complete_and_preserves_live_only_records(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder=Path(directory)/'device';folder.mkdir()
+            for name in ['run.live.txt','run.snapshot-a.txt','run.complete-b.txt','run.complete-c.txt','active.live.txt','ignored.part','raw.bin']:
+                (folder/name).write_text('data')
+            catalog=usb.RecordCatalog(directory)
+            rows=catalog.list()
+            self.assertEqual(len(rows),2)
+            completed=next(r for r in rows if r['name']=='run')
+            self.assertEqual(completed['kind'],'complete')
+            self.assertEqual(completed['file_name'],'run.complete-c.txt')
+            self.assertEqual(catalog.path(completed['key']).read_text(),'data')
+            self.assertEqual(next(r for r in rows if r['name']=='active')['kind'],'live')
+    def test_rejects_traversal_and_external_symlink(self):
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as outside:
+            target=Path(outside)/'private.txt';target.write_text('private')
+            catalog=usb.RecordCatalog(directory)
+            with self.assertRaises(usb.BridgeError):catalog.path(str(target))
+            with self.assertRaises(usb.BridgeError):catalog.path('../private.txt')
+            (Path(directory)/'link.txt').symlink_to(target)
+            self.assertEqual(catalog.list(),[])
+    def test_missing_directory_is_empty(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(usb.RecordCatalog(Path(directory)/'missing').list(),[])
+
+
 class ProtocolTest(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.bridge=usb.Bridge(None,self.tmp.name);self.bridge.connected=True

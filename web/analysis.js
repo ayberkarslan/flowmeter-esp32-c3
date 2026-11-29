@@ -43,7 +43,7 @@
   if(controller)controller.abort();active=current=null;loading=false;select.value='';
   el('reading-title').textContent='Canlı debi';el('record-summary').hidden=true;
   el('record-point').textContent='Debi';el('record-point').title='';el('graph-live').setAttribute('aria-pressed','true');
-  canvas.setAttribute('aria-label','Son 20 saniyenin canlı debi grafiği');values();draw();
+  canvas.setAttribute('aria-label','Son 20 saniyenin canlı debi grafiği');if(!state){for(const id of ['flow','hour','volume','hz','pulses'])el(id).textContent='—';}else values();draw();
  }
  async function fileText(record,signal){
   const url=local?'/api/pc/record?key='+encodeURIComponent(record.key):'/api/record/download?id='+record.id;

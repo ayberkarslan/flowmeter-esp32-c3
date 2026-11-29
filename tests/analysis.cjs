@@ -1,0 +1,14 @@
+const assert=require('node:assert/strict');
+const {parseRecord}=require('../web/analysis.js');
+const header='sample,timestamp_utc,elapsed_ms,pulses,hz,flow_l_min,volume_l\n';
+const csv='# flowmeter\n'+header+'1,,100,0,0,0,0\n2,,2046,10,49.5231,8.230985,0.027701\n3,,6897,70,0,0,0.193906\n';
+let data=parseRecord(csv);
+assert.equal(data.rows.length,3);assert.equal(data.maximum,8.230985);assert.equal(data.durationMs,6897);
+assert(Math.abs(data.average-1.6869)<.0001);assert.equal(data.liters,.193906);assert(!data.missing);
+data=parseRecord(csv+'# resumed after interruption\n4,,7000,71,10,1.6,0.196676\n');assert(data.rows.at(-1).gap);assert(data.missing);
+data=parseRecord(csv+'4,,7100,72,10,1.6,0.19',{live:true});assert.equal(data.rows.length,3);
+data=parseRecord(csv+'4,,7000,71,10\n');assert.equal(data.rows.length,3);assert.equal(data.skipped,1);
+data=parseRecord(csv+'4,,6000,70,0,0,.193906\n');assert.equal(data.rows.length,3);assert(data.missing);
+assert.throws(()=>parseRecord('not,a,flowmeter\n1,2,3\n'));
+assert.throws(()=>parseRecord(header));
+console.log('record analysis passed: pulse-volume average, peak, interruption and partial rows');
