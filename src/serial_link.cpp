@@ -51,7 +51,7 @@ static void worker(void *) {
         int space=input.indexOf(' '),second=input.indexOf(' ',space+1);uint64_t requestId=0;
         if(!input.startsWith("@")||space<2||!unsignedNumber(input.substring(1,space),requestId)||requestId>UINT32_MAX){input="";continue;}
         String op=input.substring(space+1,second<0?input.length():second),body=second<0?"":input.substring(second+1);input="";
-        if(op=="hello" || op=="status"){wire=reply(requestId,200,dataJson());continue;}
+        if(op=="hello" || op=="status"){if(op=="hello"){exporter.close();if(raw)raw.close();exportId=0;}wire=reply(requestId,200,dataJson());continue;}
         if(op=="clock") {uint64_t utc=0;bool ok=unsignedNumber(field(body,"utc_ms"),utc)&&DeviceClock::sync(utc);wire=reply(requestId,ok?200:400,ok?dataJson():"",ok?"":"Geçersiz UTC zamanı.");continue;}
         if(op=="files"){wire=reply(requestId,200,Logger::jsonFiles());continue;}
         if(op=="download"){

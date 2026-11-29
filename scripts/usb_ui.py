@@ -120,6 +120,7 @@ class Backups:
                 finally:
                     os.close(descriptor)
             self.last_complete = str(target)
+            self.error = ''
             return target
         except OSError as exc:
             self.error = f'PC tam yedeği tamamlanamadı: {exc}. ESP dosyası korunuyor.'
@@ -454,6 +455,9 @@ class Handler(SimpleHTTPRequestHandler):
             self.close_connection = True
 
     def do_POST(self):
+        origin = self.headers.get('Origin')
+        if origin and urlsplit(origin).netloc != self.headers.get('Host'):
+            return self.json_reply(403, {'error': 'Bu işlem yerel USB arayüzünden yapılmalı.'})
         try:
             size = int(self.headers.get('Content-Length', '0'))
             if size < 0 or size > 8192:
@@ -480,6 +484,9 @@ class Handler(SimpleHTTPRequestHandler):
     def websocket(self):
         if self.headers.get('Upgrade', '').lower() != 'websocket':
             return self.json_reply(400, {'error': 'WebSocket gerekli.'})
+        origin = self.headers.get('Origin')
+        if origin and urlsplit(origin).netloc != self.headers.get('Host'):
+            return self.json_reply(403, {'error': 'Yerel arayüz gerekli.'})
         key = self.headers.get('Sec-WebSocket-Key', '')
         accept = base64.b64encode(hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
         self.send_response(101)
