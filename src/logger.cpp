@@ -2,6 +2,8 @@
 #include "config.h"
 #include "measurement.h"
 #include "json.h"
+#include "device_clock.h"
+#include "clock_model.h"
 #include <LittleFS.h>
 #include <Preferences.h>
 #include <driver/gpio.h>
@@ -19,7 +21,8 @@ static portMUX_TYPE mux=portMUX_INITIALIZER_UNLOCKED;
 static Preferences prefs;
 static int fd=-1;
 static Journal::Frame last={};
-static uint32_t nextId=1;
+static uint32_t nextId=1, clockGeneration=0;
+static bool ioFailed=false;
 static uint32_t previous=0;
 static volatile uint32_t edges=0, lastEdge=0;
 static portMUX_TYPE edgeMux=portMUX_INITIALIZER_UNLOCKED;
@@ -53,6 +56,7 @@ static bool blankPartition() {
   return true;
 }
 bool readHeader(uint32_t id,Journal::Header &h,uint32_t &bytes) {
+  bytes=0;
   int file=open(fullPath(id).c_str(),O_RDONLY); if(file<0) return false;
   struct stat st={};fstat(file,&st);bytes=st.st_size;
   bool ok=read(file,&h,sizeof(h))==sizeof(h) && Journal::valid(h);close(file);return ok;
@@ -71,7 +75,7 @@ String jsonFiles() {
   return out+"]";
 }
 static bool append(Journal::Kind kind,int64_t now) {
-  if(fd<0) return false;
+  if(fd<0 || ioFailed) return false;
   if(state.totalBytes+sizeof(Journal::Frame)>Config::MAX_LOG_BYTES-(kind==Journal::Sample?sizeof(Journal::Frame):0)) {
     failure("Hafıza doldu. Kayıtlarınızı indirin; eski dosyaları Ayarlar'dan silebilirsiniz.");return false;
   }
@@ -81,9 +85,9 @@ static bool append(Journal::Kind kind,int64_t now) {
   f.delta=uint32_t(f.pulses-last.pulses);f.spanUs=uint32_t(f.elapsedUs-last.elapsedUs);
   f.samples=last.samples+((kind==Journal::Sample || (kind==Journal::Stop && f.spanUs>0))?1:0);Journal::seal(f);
   int64_t started=esp_timer_get_time();
-  if(!syncWrite(fd,&f,sizeof(f))) { failure("Kayıt yazılamadı. Önceki veriler korunuyor.");return false; }
+  if(!syncWrite(fd,&f,sizeof(f))) { ioFailed=true;failure("Kayıt yazılamadı. Önceki veriler korunuyor.");return false; }
   state.commitUs=esp_timer_get_time()-started;last=f;state.bytes+=sizeof(f);state.totalBytes+=sizeof(f);
-  state.samples=f.samples;state.recordPulses=f.pulses;state.recordUs=f.elapsedUs;sampleAt=now;return true;
+  state.samples=f.samples;state.recordPulses=f.pulses;state.recordUs=f.elapsedUs;state.frameSequence=f.sequence;state.recordEpochMs=DeviceClock::at(now);sampleAt=now;return true;
 }
 static void capture() {
   portENTER_CRITICAL(&edgeMux);uint32_t value=edges;portEXIT_CRITICAL(&edgeMux);
@@ -91,10 +95,24 @@ static void capture() {
 }
 static bool commit(Journal::Kind kind,int64_t now) {
   capture();
-  return append(kind,now);
+  return append(kind,max(now,esp_timer_get_time()));
 }
-static void closeRecord() { if(fd>=0)close(fd);fd=-1;state.recording=false; }
+static void closeRecord() {
+  if(fd>=0){struct stat st={};if(fstat(fd,&st)==0 && uint32_t(st.st_size)>state.bytes){state.totalBytes+=uint32_t(st.st_size)-state.bytes;state.bytes=st.st_size;}close(fd);}
+  fd=-1;state.recording=false;
+}
+static bool clockAnchor() {
+  if(fd<0 || ioFailed)return false;
+  Journal::Frame f=last;f.sequence++;f.kind=Journal::Clock;
+  int64_t mono=recordAt+int64_t(f.elapsedUs-baseUs);
+  uint64_t utc=DeviceClock::at(mono);Journal::setClockEpoch(f,utc);Journal::seal(f);
+  if(state.totalBytes+sizeof(f)+sizeof(f)>Config::MAX_LOG_BYTES){failure("Hafıza doldu; saat bilgisi yazılamadı.");return false;}
+  if(!syncWrite(fd,&f,sizeof(f))){ioFailed=true;failure("Saat bilgisi kaydedilemedi. Önceki kayıt korundu.");return false;}
+  last=f;state.bytes+=sizeof(f);state.totalBytes+=sizeof(f);state.frameSequence=f.sequence;state.recordEpochMs=utc;clockGeneration=DeviceClock::generation();return true;
+}
 static bool create(const Request &request) {
+  if(ioFailed){failure("Yazma hatası sonrası yeni kayıt engellendi. Dosyaları yedekleyip cihazı yeniden başlatın.");return false;}
+  if(state.totalBytes+sizeof(Journal::Header)+4*sizeof(Journal::Frame)>Config::MAX_LOG_BYTES || LittleFS.totalBytes()-LittleFS.usedBytes()<8192){failure("Yeni kayıt için hafıza yetersiz. Önce dosyaları indirin.");return false;}
   Journal::Header h={};h.magic=Journal::MAGIC;h.version=2;h.intervalMs=Config::RECORD_MS;h.pulsesPerLiter=state.k;
   String label=request.name;label.trim();if(label.endsWith(".txt"))label.remove(label.length()-4);
   for(size_t i=0;i<label.length();++i) if(uint8_t(label[i])<32 || String("/\\:*?\"<>|").indexOf(label[i])>=0)label.setCharAt(i,'_');
@@ -107,7 +125,7 @@ static bool create(const Request &request) {
   state.id=h.id;strlcpy(state.name,h.name,sizeof(state.name));state.bytes=sizeof(h);state.totalBytes+=sizeof(h);
   state.hasRecord=true;state.recovered=false;last={};basePulses=baseUs=0;capture();sessionCounter=pulseTotal;
   recordAt=sampleAt=esp_timer_get_time();state.error[0]=0;
-  if(!commit(Journal::Start,recordAt)) {closeRecord();return false;}
+  if(!commit(Journal::Start,recordAt) || !clockAnchor()) {closeRecord();return false;}
   state.recording=true;return true;
 }
 static void recover() {
@@ -128,14 +146,14 @@ static void recover() {
     vTaskDelay(1);
   }close(file);
   if(!any) {failure("Kayıt tamamlanamamış; dosya korundu.");return;}
-  state.samples=last.samples;state.recordPulses=last.pulses;state.recordUs=last.elapsedUs;
+  state.samples=last.samples;state.recordPulses=last.pulses;state.recordUs=last.elapsedUs;state.frameSequence=last.sequence;
   if(last.kind==Journal::Stop)return;
   // Preserve even torn bytes. Pad to the next frame boundary instead of truncating any data.
   fd=open(fullPath(latest).c_str(),O_WRONLY|O_APPEND);if(fd<0){failure("Kayıt yeniden açılamadı.");return;}
   size_t remainder=(bytes-sizeof(h))%sizeof(Journal::Frame);
   if(remainder) {uint8_t padding[sizeof(Journal::Frame)]={};size_t count=sizeof(Journal::Frame)-remainder;if(!syncWrite(fd,padding,count)){closeRecord();failure("Kayıt kurtarma yazımı başarısız.");return;}state.bytes+=count;state.totalBytes+=count;}
   state.k=h.pulsesPerLiter;baseUs=last.elapsedUs;basePulses=last.pulses;capture();sessionCounter=pulseTotal;recordAt=sampleAt=esp_timer_get_time();
-  if(commit(Journal::Resume,recordAt)) {state.recording=true;state.recovered=true;} else closeRecord();
+  if(commit(Journal::Resume,recordAt) && clockAnchor()) {state.recording=true;state.recovered=true;} else closeRecord();
 }
 static Result handle(const Request &r) {
   Result result={};result.token=r.token;result.code=200;
@@ -158,6 +176,8 @@ static Result handle(const Request &r) {
 }
 static void worker(void *) {
   pinMode(Config::PULSE_PIN,INPUT_PULLUP);
+  pinMode(Config::BOOT_PIN,INPUT_PULLUP);
+  if(Config::STATUS_LED_PIN>=0 && Config::STATUS_LED_PIN!=Config::PULSE_PIN){pinMode(Config::STATUS_LED_PIN,OUTPUT);digitalWrite(Config::STATUS_LED_PIN,HIGH);}
   if(gpio_install_isr_service(ESP_INTR_FLAG_IRAM)!=ESP_OK ||
      gpio_set_intr_type(gpio_num_t(Config::PULSE_PIN),GPIO_INTR_NEGEDGE)!=ESP_OK ||
      gpio_isr_handler_add(gpio_num_t(Config::PULSE_PIN),onPulse,nullptr)!=ESP_OK) {
@@ -169,13 +189,27 @@ static void worker(void *) {
   if(state.storageReady){LittleFS.mkdir(Config::LOG_DIR);recover();}else failure("Hafıza okunamıyor. Eski verileri korumak için silinmedi.");
   state.ready=true;publish();
   int64_t liveAt=esp_timer_get_time();uint64_t prevLive=pulseTotal;
-  uint64_t counts[4]={},spans[4]={};size_t window=0;
+  uint64_t counts[4]={},spans[4]={};size_t window=0;TimeModel::Button button;
   for(;;) {
     capture();
     int64_t now=esp_timer_get_time();
     Request r;if(xQueueReceive(commands,&r,0)==pdTRUE){Result result=handle(r);xQueueOverwrite(results,&result);}
+    if(button.update(digitalRead(Config::BOOT_PIN)==LOW,millis())) {
+      Request toggle={};toggle.op=state.recording?Stop:Start;strlcpy(toggle.name,"boot",sizeof(toggle.name));
+      String stamp=DeviceClock::iso(DeviceClock::now());strlcpy(toggle.time,stamp.c_str(),sizeof(toggle.time));handle(toggle);
+    }
+    now=esp_timer_get_time();
+    if(state.recording && DeviceClock::generation()!=clockGeneration) {
+      if(!commit(Journal::Sample,now) || !clockAnchor()){if(!ioFailed)commit(Journal::Stop,esp_timer_get_time());closeRecord();publish();}
+    }
+    now=esp_timer_get_time();
     if(state.recording && now-sampleAt>=Config::RECORD_MS*1000LL) {
-      if(!commit(Journal::Sample,now)){commit(Journal::Stop,now);closeRecord();publish();}
+      if(!commit(Journal::Sample,now)){if(!ioFailed)commit(Journal::Stop,esp_timer_get_time());closeRecord();publish();}
+    }
+    if(Config::STATUS_LED_PIN>=0 && Config::STATUS_LED_PIN!=Config::PULSE_PIN) {
+      bool lit=state.recording && ((millis()/250)%2==0);
+      if(state.error[0])lit=(millis()/100)%2==0;
+      digitalWrite(Config::STATUS_LED_PIN,lit?LOW:HIGH);
     }
     if(now-liveAt>=Config::LIVE_MS*1000LL) {
       counts[window]=pulseTotal-prevLive;spans[window]=now-liveAt;window=(window+1)%4;

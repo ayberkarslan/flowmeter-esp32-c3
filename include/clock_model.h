@@ -12,7 +12,8 @@ struct Anchor {
     epochMs=epoch;monoUs=mono;return true;
   }
   uint64_t at(int64_t mono) const {
-    if(!epochMs || mono<monoUs)return 0;
+    if(!epochMs || mono<0)return 0;
+    if(mono<monoUs){uint64_t delta=uint64_t(monoUs-mono)/1000;return epochMs>delta?epochMs-delta:0;}
     return epochMs+uint64_t(mono-monoUs)/1000;
   }
 };
