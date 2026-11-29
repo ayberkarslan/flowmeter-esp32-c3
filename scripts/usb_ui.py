@@ -311,10 +311,14 @@ class Bridge:
                 connection = serial.Serial()
                 connection.port, connection.baudrate = port, 115200
                 connection.timeout, connection.write_timeout = .05, 2
-                connection.dtr, connection.rts = False, False
+                # Linux CDC drivers may assert both lines before pyserial applies them.
+                # Keep DTR asserted while deasserting RTS, then clear DTR with RTS already idle.
+                # Clearing DTR first while RTS is asserted resets the C3.
+                connection.dtr, connection.rts = True, False
                 if os.name == 'posix':
                     connection.exclusive = True
                 connection.open()
+                connection.dtr = False
                 self.connection, self.connected = connection, True
                 self.error, self.seen = '', 0
                 self.generation += 1
