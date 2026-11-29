@@ -15,6 +15,9 @@
 #include "logger.h"
 #include "json.h"
 #include "web_page.h"
+#include "device_clock.h"
+#include "serial_link.h"
+#include "log_export.h"
 
 WebServer server(80);
 DNSServer dns;
@@ -25,7 +28,7 @@ bool apStarted=false;
 String number(uint64_t n) {char b[24];snprintf(b,sizeof(b),"%llu",(unsigned long long)n);return b;}
 String dataJson() {
   auto s=Logger::snapshot();String out;out.reserve(1100);
-  out="{\"boot_id\":"+quoted(String(bootId))+",\"uptime_ms\":"+number(esp_timer_get_time()/1000);
+  out="{\"type\":\"telemetry\",\"device_id\":"+quoted(String((uint32_t)(ESP.getEfuseMac()>>16),HEX))+",\"boot_id\":"+quoted(String(bootId))+",\"uptime_ms\":"+number(esp_timer_get_time()/1000);
   out+=",\"ready\":"+String(s.ready?"true":"false")+",\"storage_ready\":"+String(s.storageReady?"true":"false");
   out+=",\"pulses_per_liter\":"+String(s.k,6)+",\"pulses\":"+number(s.pulses)+",\"hz\":"+String(s.hz,3);
   out+=",\"flow_l_min\":"+String(s.flow,5)+",\"total_l\":"+String(s.liters,6)+",\"sequence\":"+String(s.liveSequence);
@@ -34,6 +37,8 @@ String dataJson() {
   out+=",\"log_bytes\":"+String(s.bytes)+",\"total_bytes\":"+String(s.totalBytes)+",\"log_limit\":"+String(Config::MAX_LOG_BYTES);
   out+=",\"file_id\":"+String(s.id)+",\"file_name\":"+quoted(String(s.name)+(s.id?".txt":""));
   out+=",\"recovered\":"+String(s.recovered?"true":"false")+",\"commit_us\":"+String(s.commitUs);
+  out+=",\"epoch_ms\":"+number(DeviceClock::now())+",\"time_synced\":"+String(DeviceClock::now()?"true":"false");
+  out+=",\"pulse_pin\":"+String(Config::PULSE_PIN)+",\"frame_sequence\":"+String(s.frameSequence)+",\"usb_dropped\":"+String(s.usbDropped);
   out+=",\"error\":"+quoted(s.error)+"}";return out;
 }
 void status() {server.sendHeader("Cache-Control","no-store");server.send(200,"application/json",dataJson());}
@@ -60,32 +65,16 @@ void download() {
     File f=LittleFS.open(Config::LOG_PATH,"r");if(!f){error(404,"Kayıt bulunamadı.");return;}
     server.sendHeader("Content-Disposition","attachment; filename=flowmeter.txt");server.streamFile(f,"text/plain; charset=utf-8");f.close();return;
   }
-  Journal::Header h;uint32_t size;
-  if(!Logger::readHeader(id,h,size)){error(404,"Kayıt bulunamadı veya başlığı okunamıyor.");return;}
-  if(state.recording && state.id==id)size=state.bytes; // Only export frames already committed to flash.
-  int file=open(("/littlefs"+Logger::filePath(id)).c_str(),O_RDONLY);if(file<0){error(404,"Kayıt açılamadı.");return;}
-  String name=String(h.name)+".txt";
-  server.sendHeader("Content-Disposition","attachment; filename=record-"+String(id)+".txt; filename*=UTF-8''"+encoded(name));
+  LogExport exporter;if(!exporter.open(id)){error(404,exporter.error);return;}
+  server.sendHeader("Content-Disposition","attachment; filename=record-"+String(id)+".txt; filename*=UTF-8''"+encoded(exporter.name));
   server.sendHeader("Cache-Control","no-store");server.setContentLength(CONTENT_LENGTH_UNKNOWN);server.send(200,"text/plain; charset=utf-8","");
-  String buffer="# flowmeter / DGTT-015S\n# name="+String(h.name)+"\n# client_time="+String(h.clientTime)+"\n# pulses_per_liter="+String(h.pulsesPerLiter,6)+"\n# power-off gaps excluded; resume markers identify interruptions\nsample,elapsed_ms,pulses,hz,flow_l_min,volume_l\n";
-  lseek(file,sizeof(h),SEEK_SET);Journal::Frame frame,last={};bool any=false;
-  for(size_t offset=sizeof(h);offset+sizeof(frame)<=size;offset+=sizeof(frame)) {
-    if(read(file,&frame,sizeof(frame))!=sizeof(frame))break;
-    if(!Journal::valid(frame) || (any&&!Journal::follows(frame,last))) {buffer+="# incomplete frame skipped\n";continue;}
-    any=true;last=frame;
-    if(frame.kind==Journal::Resume)buffer+="# resumed after interruption\n";
-    if(frame.kind==Journal::Sample || (frame.kind==Journal::Stop && frame.spanUs>0)) {
-      auto m=measure(frame.delta,frame.pulses,frame.spanUs,h.pulsesPerLiter);char line[192];
-      snprintf(line,sizeof(line),"%lu,%llu,%llu,%.4f,%.6f,%.6f\n",(unsigned long)frame.samples,
-        (unsigned long long)(frame.elapsedUs/1000),(unsigned long long)frame.pulses,m.hz,m.litersPerMinute,m.liters);buffer+=line;
-    }
-    if(buffer.length()>2048){server.sendContent(buffer);buffer="";if(!server.client().connected())break;delay(1);}
-  }
-  if(buffer.length())server.sendContent(buffer);server.sendContent("");close(file);
+  String chunk;while(exporter.next(chunk)){server.sendContent(chunk);if(!server.client().connected())break;delay(1);}server.sendContent("");
+
 }
 void routes() {
   server.on("/",HTTP_GET,[]{server.sendHeader("Content-Encoding","gzip");server.sendHeader("Cache-Control","no-store");server.send_P(200,"text/html; charset=utf-8",(const char*)WEB_PAGE,sizeof(WEB_PAGE));});
   server.on("/api/data",HTTP_GET,status);
+  server.on("/api/time",HTTP_POST,[]{String value=server.arg("utc_ms");bool valid=value.length()>=12&&value.length()<=13;uint64_t epoch=0;for(char c:value){if(c<'0'||c>'9')valid=false;else epoch=epoch*10+c-'0';}if(!valid||!DeviceClock::sync(epoch)){error(400,"Geçersiz UTC zamanı.");return;}status();});
   server.on("/api/server-info",HTTP_GET,[]{server.send(200,"application/json","{\"ip\":\"192.168.4.1\",\"port\":80,\"url\":\"http://192.168.4.1\",\"websocket_port\":81}");});
   server.on("/api/record/start",HTTP_POST,[]{action(Logger::Start);});
   server.on("/api/record/stop",HTTP_POST,[]{action(Logger::Stop);});
@@ -114,7 +103,7 @@ void broadcast(void *) {
   for(;;){if(pushServer&&!pushPending.exchange(true)){if(httpd_queue_work(pushServer,push,nullptr)!=ESP_OK)pushPending=false;}vTaskDelay(pdMS_TO_TICKS(Config::LIVE_MS));}
 }
 void setup() {
-  Serial.begin(115200);bootId=esp_random();Serial.printf("[boot] reset=%d\n",int(esp_reset_reason()));
+  Serial.setTxBufferSize(4096);Serial.begin(115200);bootId=esp_random();Serial.printf("[boot] reset=%d\n",int(esp_reset_reason()));
   WiFi.persistent(false);WiFi.mode(WIFI_AP);WiFi.setSleep(false);
   WiFi.softAPConfig(IPAddress(192,168,4,1),IPAddress(192,168,4,1),IPAddress(255,255,255,0));
   apStarted=WiFi.softAP(Config::AP_SSID,Config::AP_PASSWORD,Config::AP_CHANNEL,0,4);
@@ -124,9 +113,8 @@ void setup() {
   httpd_config_t cfg=HTTPD_DEFAULT_CONFIG();cfg.server_port=81;cfg.max_open_sockets=6;cfg.max_uri_handlers=2;cfg.lru_purge_enable=true;cfg.send_wait_timeout=1;cfg.recv_wait_timeout=1;
   if(httpd_start(&pushServer,&cfg)==ESP_OK){httpd_uri_t uri={};uri.uri="/telemetry-ws";uri.method=HTTP_GET;uri.handler=socketHandler;uri.is_websocket=true;httpd_register_uri_handler(pushServer,&uri);xTaskCreate(broadcast,"live-push",4096,nullptr,1,nullptr);}
   Serial.printf("[wifi] ap=%d channel=%u power=%d ip=%s live_ms=%lu log_ms=%lu\n",apStarted,Config::AP_CHANNEL,int(WiFi.getTxPower()),WiFi.softAPIP().toString().c_str(),(unsigned long)Config::LIVE_MS,(unsigned long)Config::RECORD_MS);
+  SerialLink::begin();
 }
 void loop() {
-  static int64_t healthAt=0;int64_t now=esp_timer_get_time();
-  if(now-healthAt>=3000000){healthAt=now;auto s=Logger::snapshot();Serial.printf("[health] uptime=%llu ap=%d clients=%u storage=%d ready=%d recording=%d samples=%lu commit_us=%lu error=%s\n",(unsigned long long)(now/1000000),apStarted,WiFi.softAPgetStationNum(),s.storageReady,s.ready,s.recording,(unsigned long)s.samples,(unsigned long)s.commitUs,s.error);}
   dns.processNextRequest();server.handleClient();delay(1);
 }

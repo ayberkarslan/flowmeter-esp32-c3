@@ -36,7 +36,7 @@ static uint64_t pulseTotal=0, basePulses=0, baseUs=0;
 static int64_t recordAt=0, sampleAt=0;
 static uint64_t sessionCounter=0;
 struct Request { uint32_t token; Operation op; char name[64], time[32]; double k; uint32_t id; };
-static QueueHandle_t commands, results;
+static QueueHandle_t commands, results, events;
 static SemaphoreHandle_t gate;
 static void publish() { portENTER_CRITICAL(&mux); shared=state; portEXIT_CRITICAL(&mux); }
 State snapshot() { portENTER_CRITICAL(&mux); State s=shared; portEXIT_CRITICAL(&mux); return s; }
@@ -87,7 +87,12 @@ static bool append(Journal::Kind kind,int64_t now) {
   int64_t started=esp_timer_get_time();
   if(!syncWrite(fd,&f,sizeof(f))) { ioFailed=true;failure("Kayıt yazılamadı. Önceki veriler korunuyor.");return false; }
   state.commitUs=esp_timer_get_time()-started;last=f;state.bytes+=sizeof(f);state.totalBytes+=sizeof(f);
-  state.samples=f.samples;state.recordPulses=f.pulses;state.recordUs=f.elapsedUs;state.frameSequence=f.sequence;state.recordEpochMs=DeviceClock::at(now);sampleAt=now;return true;
+  state.samples=f.samples;state.recordPulses=f.pulses;state.recordUs=f.elapsedUs;state.frameSequence=f.sequence;state.recordEpochMs=DeviceClock::generation()==clockGeneration?DeviceClock::at(now):0;sampleAt=now;
+  if(kind==Journal::Sample || (kind==Journal::Stop && f.spanUs>0)) {
+    Event event={};event.id=state.id;event.frame=f;event.epochMs=state.recordEpochMs;event.k=state.k;strlcpy(event.name,state.name,sizeof(event.name));
+    if(xQueueSend(events,&event,0)!=pdTRUE)++state.usbDropped;
+  }
+  return true;
 }
 static void capture() {
   portENTER_CRITICAL(&edgeMux);uint32_t value=edges;portEXIT_CRITICAL(&edgeMux);
@@ -220,7 +225,8 @@ static void worker(void *) {
     vTaskDelay(pdMS_TO_TICKS(5));
   }
 }
-void begin() { commands=xQueueCreate(2,sizeof(Request));results=xQueueCreate(1,sizeof(Result));gate=xSemaphoreCreateMutex();state.k=Config::PULSES_PER_LITER;publish();xTaskCreate(worker,"pulse-log",8192,nullptr,6,nullptr); }
+void begin() { commands=xQueueCreate(2,sizeof(Request));results=xQueueCreate(1,sizeof(Result));events=xQueueCreate(64,sizeof(Event));gate=xSemaphoreCreateMutex();state.k=Config::PULSES_PER_LITER;publish();xTaskCreate(worker,"pulse-log",8192,nullptr,6,nullptr); }
+bool popEvent(Event &event){return events && xQueueReceive(events,&event,0)==pdTRUE;}
 Result command(Operation op,const String &name,const String &time,double k,uint32_t id) {
   Result fail={};fail.code=503;strlcpy(fail.error,"Cihaz hazırlanıyor; tekrar deneyin.",sizeof(fail.error));
   if(!snapshot().ready || xSemaphoreTake(gate,0)!=pdTRUE)return fail;
