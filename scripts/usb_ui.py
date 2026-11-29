@@ -138,6 +138,52 @@ class Backups:
             self.files.clear()
 
 
+class RecordCatalog:
+    """Browse only the configured backup directory; works without a connected ESP."""
+    def __init__(self, root):
+        self.root = Path(root).resolve()
+
+    def path(self, key):
+        candidate = (self.root / key).resolve()
+        try:
+            candidate.relative_to(self.root)
+        except ValueError:
+            raise BridgeError('Geçersiz kayıt yolu.', 400)
+        if not candidate.is_file() or candidate.suffix.lower() not in ('.txt', '.csv'):
+            raise BridgeError('Kayıt bulunamadı.', 404)
+        return candidate
+
+    def list(self):
+        grouped = {}
+        if not self.root.exists():
+            return []
+        for candidate in self.root.rglob('*'):
+            if candidate.suffix.lower() not in ('.txt', '.csv'):
+                continue
+            try:
+                path = self.path(candidate.relative_to(self.root).as_posix())
+                stat = path.stat()
+            except (BridgeError, OSError):
+                continue
+            name = path.name
+            match = re.match(r'^(.*)\.(complete|snapshot)-.+\.(txt|csv)$', name, re.I)
+            if match:
+                label, kind = match.group(1), match.group(2).lower()
+            elif name.endswith('.live.txt'):
+                label, kind = name[:-9], 'live'
+            else:
+                label, kind = path.stem, 'file'
+            key = path.relative_to(self.root).as_posix()
+            group = (str(path.parent), label)
+            rank = {'complete': 3, 'file': 3, 'live': 2, 'snapshot': 1}[kind]
+            entry = dict(key=key, name=label, file_name=name, bytes=stat.st_size,
+                         modified_ns=stat.st_mtime_ns, kind=kind, device=path.parent.name)
+            previous = grouped.get(group)
+            if previous is None or (rank, stat.st_mtime_ns) > previous[0]:
+                grouped[group] = ((rank, stat.st_mtime_ns), entry)
+        return sorted((item[1] for item in grouped.values()), key=lambda row: row['modified_ns'], reverse=True)
+
+
 class BridgeError(Exception):
     def __init__(self, message, code=503):
         super().__init__(message)
@@ -430,6 +476,25 @@ class Handler(SimpleHTTPRequestHandler):
         parsed = urlsplit(self.path)
         params = {k: v[-1] for k, v in parse_qs(parsed.query).items()}
         try:
+            if parsed.path == '/api/pc/records':
+                return self.json_reply(200, RecordCatalog(self.bridge.backups.root).list())
+            if parsed.path == '/api/pc/record':
+                path = RecordCatalog(self.bridge.backups.root).path(params.get('key', ''))
+                with path.open('rb') as file:
+                    size = os.fstat(file.fileno()).st_size
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'text/plain; charset=utf-8')
+                    self.send_header('Content-Length', str(size))
+                    self.send_header('Cache-Control', 'no-store')
+                    self.end_headers()
+                    remaining = size
+                    while remaining:
+                        chunk = file.read(min(65536, remaining))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        remaining -= len(chunk)
+                return
             if parsed.path == '/telemetry-ws':
                 return self.websocket()
             if parsed.path == '/api/data':
@@ -456,6 +521,8 @@ class Handler(SimpleHTTPRequestHandler):
             return super().do_GET()
         except BridgeError as exc:
             self.json_reply(exc.code, {'error': str(exc)})
+        except FileNotFoundError:
+            self.json_reply(404, {'error': 'Kayıt bulunamadı.'})
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             self.close_connection = True
 
