@@ -1,3 +1,5 @@
+> Güncel pin seçimi: `include/config.h` içindeki `PULSE_PIN` **GPIO1**. Aşağıdaki GPIO4/D2 şeması önceki bağlantı örneğidir; sinyal ve 3K3 direncin sinyal ucu güncel seçili GPIO1’e bağlanır. BOOT düğmesi GPIO9’da ayrı okunur.
+
 # dgtt-015s bağlantısı
 
 Sensörü standart NPN açık kolektör çıkışlı DGTT-015S olarak bağlarız. [Model föyü](https://image.makewebeasy.net/makeweb/0/Z7AdFybgt/Document/DGTT_015S_Specification_2025.pdf?v=202405291424) beslemeyi 3–24 VDC, en çok 60 mA; renkleri kırmızı (+), siyah (−), beyaz (sinyal) olarak belirtir. Kablo renkleri farklıysa beslemeden önce kablo görevlerini doğrula.

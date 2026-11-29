@@ -1,121 +1,96 @@
 # flowmeter
 
-DGTT-015S + ESP32-C3 Super Mini: Wi-Fi erişim noktası, cihaz içine gömülü Türkçe telemetri arayüzü ve indirilebilir TXT test kaydı.
+DGTT-015S + ESP32-C3 Super Mini için Wi-Fi ve USB üzerinden aynı arayüz, cihaz üzerinde kalıcı kayıt ve USB bağlıyken PC yedeği.
 
-`akutestmap` projesindeki siyah/beyaz görünüm, Michroma fontu, durum göstergeleri, telemetri kutuları ve `/api/data` sorgulama düzeni örnek alındı. Burada sunucu doğrudan ESP'de çalışır; bilgisayar, Node.js, internet, harita ve USB seri köprüsü gerekmez. Eski projenin GPS paket ayrıştırıcısı bu sensöre uygun değildir. Aynı endpoint adı kullanılır; yanıt alanları debimetre içindir.
+## hızlı kullanım
 
-## bağlantı
+- **Wi-Fi:** `FLOWMETER-C3`, parola `flowmeter32`, adres **http://192.168.4.1**.
+- **USB:** ESP'yi bilgisayara tak, proje klasöründe **`./local.sh`** çalıştır. Arayüz **http://localhost:8765** adresinde açılır. Wi-Fi bağlantısı gerekmez.
+- Dosya adını yazıp **Kayıt al**; bitirince **Durdur**. **İndir** kayıt devam ederken o ana kadar diske işlenen kısmı da alabilir.
+- **BOOT'a kısa basış:** kayıt başlatır; ikinci basış durdurur. Telefon ve PC gerekmez. Dosya adı `boot-00000N.txt` olur.
+- Kayıt sürerken kartın GPIO8'e bağlı aktif-düşük durum LED'i yanıp söner; hata halinde daha hızlı yanıp söner. Farklı kartta `STATUS_LED_PIN=-1` ile devre dışı bırakılabilir.
+- BOOT'u güç verirken veya RST'ye basarken basılı tutmak yükleme moduna sokabilir; kayıt için kart çalışırken kısa bas.
 
-Kullanıcının elindeki **3K3 (3,3 kΩ) direnç uygundur**. Ayrıntılar: [bağlantı rehberi](docs/baglanti.md).
+Canlı değerlerde birim değiştirmek için sayıya dokun. Kalibrasyon, dosyalar, saat durumu ve bağlantı bilgisi **Ayarlar** penceresindedir. Aynı isimli kayıtlar farklı numarayla saklanır; otomatik silme/üzerine yazma yoktur.
 
-| DGTT-015S / parça | ESP32-C3 Super Mini |
-| --- | --- |
-| Kırmızı, sensör besleme + | USB'den gelen 5V pini |
-| Siyah, sensör besleme − | GND |
-| Beyaz, NPN pulse çıkışı | GPIO4 / D2 (paylaşılan şemada sağdaki 4. pin) |
-| 3K3 direncin bir ucu | GPIO4, beyaz kablo ile aynı nokta |
-| 3K3 direncin diğer ucu | 3V3 |
+## bağlantı ve pinler
 
-ESP'yi USB ile besle. Kartın 5V pininin USB VBUS sağladığını kart üzerindeki etiketten/ölçümden doğrula. Pinleri kartın fiziksel sırasına göre sayma. Bu bağlantı standart kırmızı/siyah/beyaz kablolu NPN açık kolektör sürüm içindir. Beyaz hatta başka cihazdan 5/12/24 V pull-up bağlı olmamalı. GPIO'ya 5 V verme.
+Sensörün NPN açık kolektör çıkışı kullanılır. Kırmızı → USB VBUS/5V, siyah → GND, beyaz → **`include/config.h` içindeki `PULSE_PIN`**. Sinyal ile **3V3** arasına **3K3** direnç bağlanır; GPIO'yu 5 V'a çekme.
 
-## yükleme
+**Güncel kullanıcı seçimi GPIO1 olarak korunmuştur.** Önceki kart şemasındaki GPIO4/D2 anlatımı sabit bir zorunluluk değildir; sensörü seçili pine bağla. BOOT GPIO9'dur; sensörle aynı pin seçilmemelidir. Ayrıntılar [bağlantı rehberinde](docs/baglanti.md).
 
-PlatformIO kurulu bir terminalde:
+Katalog başlangıç kalibrasyonu **361 pulse/L**. Hacim = toplam pulse / K; debi = pulse farkı × 60 / (geçen saniye × K). Kalibrasyon kayıt sırasında değiştirilemez. Canlı toplam açılıştan beri, kayıt toplamı dosyanın başlangıcından beridir. Ölçüm aralığı 400–5000 L/sa; sıfır pulse sensör bağlantısını doğrulamaz.
 
-```sh
-cd /home/ayberk/Projects/flowmeter
-pio run
-pio device list
-pio run --target upload --upload-port /dev/ttyACM0
-```
+## zaman damgaları
 
-Portu kendi kartına göre değiştir. Kart görünmüyorsa BOOT basılıyken USB'ye tak, BOOT'u bırak ve tekrar yükle. Yükleme sonrası gerekirse RESET'e bas. Kart bu çalışma sırasında USB üzerinden algılandı ve firmware yüklemesi flash hash doğrulamasıyla tamamlandı. Seri tanılamada AP başlatma başarılı, mod AP, IP `192.168.4.1` olarak doğrulandı. Gerçek sensör ölçümü ayrıca test edilmelidir.
-
-C3 için `esp32-c3-devkitm-1` derleme profili, 4 MB flash ve yerel USB CDC ayarları kullanılır. Super Mini kartında 4 MB flash bulunduğunu doğrula. Arayüz sıkıştırılarak firmware'e gömülür; **uploadfs gerekmez**. Bölüm tablosu OTA içermez. Bölüm tablosunu değiştirmek veya tüm flash'ı silmek mevcut kayıtları kaybettirebilir.
-
-## kullanım
-
-1. Wi-Fi: **FLOWMETER-C3**, parola: **flowmeter32**.
-2. Tarayıcı: **http://192.168.4.1**. Telefon “internet yok” derse bu ağda kal. Otomatik açılan portal yerine tam tarayıcıdan açmak indirmede daha güvenilirdir.
-3. İlk açılışta **KAYIT ALANINI OLUŞTUR**. Bu açık onayla hafızayı biçimlendirir; otomatik biçimlendirme yapılmaz.
-4. İsteğe bağlı test adını yaz, **KAYIT BAŞLAT**.
-5. **KAYDI DURDUR**, ardından **KAYDI İNDİR · TXT**.
-6. Dosyayı indirdikten sonra **KAYDI SİL** ile bir sonraki teste hazırlan.
-
-Aynı anda bir kayıt saklanır; yeni test eskisinin üzerine yazmaz. Tüm bağlı cihazlar aynı kayıt durumunu görür. Tarayıcı kapanması veya Wi-Fi kopması kaydı durdurmaz. Güç kesildiğinde kayıt durur; yeniden açılışta otomatik devam etmez. Dosya her örnekte flush edilir; ani güç kesilmesinde son yazımın veya dosya sistemi işleminin tamamlanması garanti değildir. Daha önce kaydedilen dosya açılışta indirmeye sunulur. Hafıza sınırına (1.800.000 bayt) ulaşıldığında kayıt otomatik durur. Yazma hatası arayüzde gösterilir.
-
-Örnekleme yaklaşık 1 saniyedir; durdurmada kalan kısa aralık da yazılır. HTTP indirmesi sırasında canlı ekran güncellemesi gecikebilir; ISR pulse saymaya devam eder. Firmware'in fiziksel donanımda sinyal/gürültü ve Wi-Fi yükü altında ölçüm testi ayrıca yapılmalıdır.
-
-## ölçüm ve kayıt
-
-Katalog başlangıç değeri **K = 361 pulse/L**. Kalibrasyon arayüzden değiştirilebilir ve NVS'ye saklanır. Kayıt sırasında değiştirilemez.
-
-- Debi (L/dk) = pulse farkı × 60 / (geçen saniye × K).
-- Hacim (L) = toplam pulse / K.
-- Katalog çalışma aralığı 400–5000 L/sa; dışındaki değerlerde arayüz uyarır. Sıfır pulse, sensörün bağlı olduğunu doğrulamaz.
-- Canlı toplam açılıştan beri, dosyadaki toplam ise yalnızca o test içindir. K faktörü değiştirilince canlı toplam yeni K ile yeniden hesaplanır.
-- FALLING kenarı sayılır. 100 µs'den kısa kenar aralıkları parazit filtresiyle reddedilir. Bu sensörün katalog üst debisinde yaklaşık 501 Hz beklenir.
-
-TXT UTF-8 metin dosyasıdır; veriler virgülle ayrılır, ondalık nokta kullanılır. Excel/LibreOffice ile CSV olarak da içe aktarılabilir:
+Her veri satırında **`timestamp_utc`** ve **`elapsed_ms`** bulunur:
 
 ```text
-# flowmeter / DGTT-015S
-# label=su testi
-# client_time=2026-11-26T21:00:00.000Z
-# time_source=browser (unverified); elapsed time is monotonic
-# pulses_per_liter=361.000000
-# gpio=4; edge=falling; filter_us=100
-sample,elapsed_ms,pulses,hz,flow_l_min,volume_l
-1,1000,361,361.000,60.00000,1.000000
+sample,timestamp_utc,elapsed_ms,pulses,hz,flow_l_min,volume_l
+1,2026-11-29T18:25:02.632Z,101,36,356.4356,59.241928,0.099723
 ```
 
-Başlangıç tarihi tarayıcı saatinden gelir; ESP'nin RTC/NTP saati yoktur. Ölçüm süreleri cihazın monotonik sayacından gelir.
+UTC saati Wi-Fi arayüzü veya USB yardımcısı tarafından bilgisayar/telefon saatiyle eşitlenir; internet gerekmez. Senkron yaklaşık dakikada bir yenilenir. Milisaniye biçimi, milisaniyelik mutlak saat doğruluğu garantisi değildir; kaynak cihaz saati ve bağlantı gecikmesi sonucu etkiler.
 
-## api
+Bir kez saat eşitlendikten sonra **ESP enerjili kaldığı sürece**, Wi-Fi'den uzakta BOOT'la başlatılan kayıtta da gerçek saat kullanılabilir. Tam güç kesintisinde ESP'nin yedek pilli takvim saati yoktur. Yeniden senkron olana kadar **UTC alanı boş bırakılır**; geçen süre ve pulse verisi yine kaydedilir. Uydurma tarih yazılmaz. Yeniden başlama/saat değişimleri dosyada açıklama satırlarıyla işaretlenir. `elapsed_ms` güç kesik geçen bilinmeyen aralıkları içermez.
 
-`akutestmap` gibi periyodik `GET /api/data` kullanılır. Bu arayüz saniyede bir sorgular. WebSocket veya harici sunucu gerekmez.
+## USB ve PC yedeği
 
-| Yöntem | Yol | İşlev / form alanları |
-| --- | --- | --- |
-| GET | `/api/server-info` | IP, port ve URL |
-| GET | `/api/data` | Debi, hacim, Hz, pulse, kayıt ve hafıza durumu |
-| POST | `/api/record/start` | `label`, `client_time`; mevcut dosya varsa 409 |
-| POST | `/api/record/stop` | Kaydı kapat; tekrar çağırmak güvenli |
-| GET | `/api/record/download` | `flowmeter.txt`; aktif kayıt varsa 409 |
-| POST | `/api/record/delete` | `confirm=DELETE`; aktif kayıt varsa 409 |
-| POST | `/api/storage/init` | `confirm=FORMAT`; yalnızca hafıza bağlanamamışsa biçimlendir |
-| POST | `/api/settings` | `pulses_per_liter`; 1–100000, kayıt sırasında 409 |
+```sh
+./local.sh
+# Portu elle seçmek için:
+./local.sh --port /dev/ttyACM0
+# Farklı yerel HTTP portu veya yedek klasörü:
+./local.sh --http-port 8766 --backup-dir /tmp/flowmeter-records
+```
 
-POST gövdeleri `application/x-www-form-urlencoded`. Aynı AP'ye bağlanan cihazlar kayıt kontrolü yapabilir. Wi-Fi adını/parolasını `include/config.h` içinden değiştirip derleyebilirsin.
+Python 3 + **pyserial** gerekir. Başlatıcı, sistem Python'unda pyserial yoksa mevcut PlatformIO Python ortamını kullanır. Diğer sistemlerde `python scripts/usb_ui.py --port COM5` ile de açılabilir. Seri portu aynı anda başka bir seri monitör açık tutmamalıdır.
 
-## kontroller ve commitler
+Yardımcı:
+
+- USB'den canlı veriyi okur; arayüzdeki başlat/durdur, kalibrasyon, dosya listesi ve TXT/ham dosya indirmeyi aynı seri bağlantıdan yapar.
+- Kayıt örneklerini **`records/<cihaz-kimliği>/*.live.txt`** içine ekler ve her satırda `fsync` yapar. Eski PC yedeğini kesmez/silmez.
+- İlk yeniden bağlantıda mevcut dosyanın `.snapshot-...txt` kopyasını, kayıt durunca ESP'deki dosyanın `.complete-...txt` tam kopyasını alır. Adlar benzersizdir; eski kopya üzerine yazılmaz.
+- Kaçan USB örneklerini canlı yedekte açıkça işaretler. Tam dosya ESP'den alınarak uzlaştırılır; kopma anındaki canlı PC kopyasının eksiksiz olduğu varsayılmaz.
+- PC diski dolarsa/erişim hatası oluşursa arayüzde hata gösterir. ESP üzerindeki kayıt ayrı görevde devam eder.
+
+PC'ye bağlıyken BOOT ile başlatılan kayıt da yedeklenir; arayüzün açık olması gerekmez, yardımcının çalışması yeterlidir. USB yardımcısı kapansa veya kablo çıksa da **ESP'nin elektriği devam ediyorsa** cihaz kaydı sürer. USB tek güç kaynağıysa kabloyu çekmek cihazı da kapatır.
+
+## kayıt koruması ve sınırlar
+
+- Pulse yakalama ISR'si ve zaman okuması IRAM'dedir. 100 µs'den daha yakın kenarlar reddedilir.
+- Canlı yayın hedefi **50 ms**, kalıcı kayıt hedefi **100 ms**. Bunlar gerçek zamanlı garanti değildir; flash işlemleri/görev gecikmeleri olabilir. Gerçek geçen süre her örnekte kaydedilir.
+- Kayıt görevi ağ/USB görevlerinden ayrıdır. Her ikili kayıt CRC ile korunur ve her yazımda `fsync` yapılır. Saat eşleştirmeleri de CRC'li günlük girdileridir; mevcut v2 dosyaları okunur.
+- Kesinti sonrası tamamlanmış girdiler korunur, yarım/bozuk girdiler atlanır; ham kurtarma dosyası indirilebilir. Yarım kuyruk silinmez; çerçeve sınırına doldurulup devam edilir.
+- Açık bırakılmış son kayıt yeniden açılışta otomatik devam eder. Elle durdurulmuş kayıt devam etmez.
+- İlk kullanımda yalnızca **tamamen silinmiş/boş olduğu doğrulanan** bölüm otomatik hazırlanır. Okunamayan dolu hafıza otomatik biçimlendirilmez.
+- Yazma hatasında hatalı kuyruğa yeni çerçeve eklenmez. Eski dosyalar korunur ve hata gösterilir. Hafıza dolunca otomatik eski kayıt silinmez.
+- Yaklaşık **1.800.000 bayt** günlük sınırı vardır; 40 baytlık veri girdileri 10 Hz'de kabaca 75 dakika eder, saat/başlık/diğer kayıtlar bu süreyi azaltır. Düzenli indirip, gereken dosyaları yedekledikten sonra açık onayla sil.
+
+**Sıfır veri kaybı garantisi yoktur.** Ani enerji kesintisinde henüz `fsync` tamamlanmamış son örnek/yazım kaybolabilir. Enerjisiz ESP sıvı akışını sayamaz. Güvenilir mutlak saat için pilli RTC; enerji kesintisinde de kesintisiz ölçüm için uygun yedek besleme gerekir. Flash bellek sonlu yazma ömrüne sahiptir; sürekli uzun süreli kritik ölçümde uygun harici depolama ve güç tasarımı değerlendirilmelidir.
+
+## yükleme ve kontroller
 
 ```sh
 ./scripts/check.sh
 pio run
-./git-local.sh log --oneline
-```
-
-Bu çalışma ortamında `.git` salt okunur ve geçerli bir repo içermiyordu. Commitler proje içindeki `.local-git` deposunda tutuluyor; `./git-local.sh` standart Git komutlarını bu depoya yönlendirir. Mesajlar kısa, küçük harfli İngilizcedir. `.local-git` klasörünü silme; commit geçmişi orada. Normal yazılabilir bir ortama taşırken `.git` yoksa `.local-git` klasörünü `.git` olarak adlandırabilirsin.
-
-Derleme araçları `.pio-core` altında tutulur. Michroma fontu referans projeden alındı; lisansı `web/fonts/OFL-Michroma.txt` içindedir.
-
-Teknik dayanak: [Digital Flow üretici kataloğu, DGTT-015S bölümü](https://www.messe.de/apollo/hannover_messe_2020/obs/Binary/A1003835/1003835_02138998.pdf), [model ve kablo teknik föyü](https://image.makewebeasy.net/makeweb/0/Z7AdFybgt/Document/DGTT_015S_Specification_2025.pdf?v=202405291424), [Espressif C3 veri sayfası](https://www.espressif.com/sites/default/files/documentation/esp32-c3_datasheet_en.pdf).
-
-Kontrol sonucu: ESP32-C3 firmware derlemesi ve `scripts/check.sh` başarılı. Playwright akış testi `tests/ui.cjs` içinde hazır; bu oturumun socket/Chrome süreç kısıtı nedeniyle tarayıcı testi çalıştırılamadı. Donanıma yükleme ve seri port üzerinden AP başlatma kontrolü başarılı. Kanal 6 ve 8,5 dBm ayarlı sürüm yüklendikten sonra kullanıcı telefonda ağı gördüğünü ve arayüzün açıldığını doğruladı. Gerçek sensör ölçümü ayrıca test edilmelidir. Yazılabilir normal bir ortamda Playwright kuruluysa `node tests/ui.cjs` ile çalıştırılır; `PLAYWRIGHT_MODULE` ve `CHROME_BIN` değişkenleriyle mevcut kurulum seçilebilir. Tarayıcı testi dosyaları ve API yanıtlarını kendi içinde karşılar; gerçek ESP API'sinin testi değildir.
-
-Wi-Fi tanılaması: seri port 115200 baud ile her 3 saniyede `[health]` satırı verir. `ap=1 mode=2 ip=192.168.4.1` erişim noktası başlatma çağrısının başarılı olduğunu gösterir; `clients` bağlı istemci sayısıdır. Bu bilgi tek başına radyo üzerinden görünürlüğü doğrulamaz. RST veya USB yeniden takılmasında Linux port numarası değişebilir; `pio device list` ile yeni portu bul.
-
-Seri portu açık bırakmayan tanılama komutu:
-
-```sh
+pio device list
+pio run --target upload --upload-port /dev/ttyACM0
 pio run --target serial-check
-# Birden fazla kart varsa:
-pio run --target serial-check --upload-port /dev/ttyACM0
 ```
 
-Bu hedef 10 saniye dinler ve portu otomatik kapatır. Uzun süre açık kalan `monitor` oturumları sonraki yüklemeyi kilitleyebilir.
+C3, 4 MB flash, yerel USB CDC, OTA'sız mevcut bölüm tablosu kullanılır. Arayüz firmware'e gömülüdür; **uploadfs yapma**. Normal yükleme kayıt bölümünü silmez; tüm flash'ı silmek veya bölüm tablosunu değiştirmek kayıt kaybına yol açabilir.
 
-AP görünürlük tanılaması için kanal 6, açık SSID, 802.11 b/g/n ve en çok 8,5 dBm yayın gücü seçildi (`include/config.h`). Bunlar bir arıza nedenini kanıtlamaz; önce sensör bağlantıları ayrılmış, yalnız USB ile beslenen kartta telefonla görünürlük kontrol edilmelidir. API'nin AP başlatmayı başarılı bildirmesi, telefonun radyo sinyalini aldığını tek başına kanıtlamaz. [Espressif AP yapılandırması](https://docs.espressif.com/projects/arduino-esp32/en/latest/api/wifi.html).
+Kontroller: ölçüm hesabı; CRC/yarım kuyruk; saat eşikleri ve senkron kaybı; düğme sıçraması/basılı tutma/sayaç taşması; ön yüz birimleri/kayıt; USB indirme/kopma; PC yedeklerinin üzerine yazmama. `tests/ui.cjs` gerçek tarayıcı yerleşim testi değildir; gerçek JS mantığını hafif bir DOM taklidiyle yürütür.
 
-2026-11-27 doğrulaması: önceki ayarlarda AP yazılımda açık görünmesine rağmen telefon SSID’yi göremedi. Kanal/yayın gücü/protokol ayarları birlikte güncellendi ve sensör ayrılmış USB kurulumunda kullanıcı **ağın göründüğünü ve arayüzün açıldığını** doğruladı. Bu nedenle sorunun tek başına hangi ayardan kaynaklandığı ayrıştırılmış değildir. Çalışan sürüm: kanal 6, görünür SSID, b/g/n, 8,5 dBm.
+## bağlantı protokolü
+
+Wi-Fi JSON API'si: `GET /api/data`, `GET /api/files`, `POST /api/time` (`utc_ms`), `POST /api/record/start` (`label`, `client_time`), `POST /api/record/stop`, `GET /api/record/download?id=N`, `POST /api/record/delete?id=N` (`confirm=DELETE`), `POST /api/settings` (`pulses_per_liter`). Canlı WebSocket: `ws://192.168.4.1:81/telemetry-ws`. Ham kurtarma: indirme adresine `&raw=1` eklenir.
+
+USB satır protokolü: `@<istek-no> <komut> <urlencoded-form>\n`. Komutlar `hello`, `status`, `clock`, `start`, `stop`, `files`, `download`, `delete`, `calibration`. Cevaplar JSON satırlarıdır; `type` alanı `telemetry`, `sample`, `reply`, `download_begin/chunk/end` olabilir. Eski açılış/health metni JSON kabul edilmez. USB yardımcısı aynı API'yi localhost'ta sunar; kullanıcı arayüzünün kayıt düğmeleri iki bağlantıda da aynıdır.
+
+## geçmiş ve kaynaklar
+
+Bu oturumda `.git` salt okunur olduğundan Git geçmişi `.local-git` içindedir: **`./git-local.sh log --oneline`**. Kısa, küçük harfli İngilizce commitler kullanılır. Kullanıcının GPIO1 seçimi korunmuştur.
+
+Michroma fontu `akutestmap` referansından alınmıştır; lisansı `web/fonts/OFL-Michroma.txt`. [DGTT-015S föyü](https://image.makewebeasy.net/makeweb/0/Z7AdFybgt/Document/DGTT_015S_Specification_2025.pdf?v=202405291424), [Espressif C3 BOOT/GPIO9 açıklaması](https://docs.espressif.com/projects/esptool/en/latest/esp32c3/advanced-topics/boot-mode-selection.html), [LittleFS kalıcılık açıklaması](https://github.com/littlefs-project/littlefs).
