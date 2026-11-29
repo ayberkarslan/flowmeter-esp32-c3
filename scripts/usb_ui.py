@@ -90,6 +90,7 @@ class Backups:
                     return
                 if n != previous + 1:
                     file.write(f'# missing live samples {previous + 1}..{n - 1}; complete copy will be reconciled from ESP\n'.encode())
+                    self.error = 'PC canlı yedeğinde USB kesintisi var; tam kopya ESP dosyasından alınacak.'
                 text = f"{n},{utc_text(row.get('epoch_ms', 0))},{row['elapsed_ms']},{row['pulses']},{row['hz']:.4f},{row['flow_l_min']:.6f},{row['volume_l']:.6f}\n"
                 file.write(text.encode())
                 os.fsync(file.fileno())

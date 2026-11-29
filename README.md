@@ -44,7 +44,7 @@ Bir kez saat eşitlendikten sonra **ESP enerjili kaldığı sürece**, Wi-Fi'den
 ./local.sh --http-port 8766 --backup-dir /tmp/flowmeter-records
 ```
 
-Python 3 + **pyserial** gerekir. Başlatıcı, sistem Python'unda pyserial yoksa mevcut PlatformIO Python ortamını kullanır. Diğer sistemlerde `python scripts/usb_ui.py --port COM5` ile de açılabilir. Seri portu aynı anda başka bir seri monitör açık tutmamalıdır.
+Python 3 + **pyserial** gerekir. Başlatıcı, sistem Python'unda pyserial yoksa mevcut PlatformIO Python ortamını kullanır. Diğer sistemlerde `python scripts/usb_ui.py --port COM5` ile de açılabilir. Seri portu aynı anda başka bir seri monitör açık tutmamalıdır. USB yardımcısı açılırken DTR/RTS sıralaması kartı resetlemeyecek şekilde uygulanır; mevcut kayıt durumu değiştirilmez.
 
 Yardımcı:
 
@@ -94,3 +94,9 @@ USB satır protokolü: `@<istek-no> <komut> <urlencoded-form>\n`. Komutlar `hell
 Bu oturumda `.git` salt okunur olduğundan Git geçmişi `.local-git` içindedir: **`./git-local.sh log --oneline`**. Kısa, küçük harfli İngilizce commitler kullanılır. Kullanıcının GPIO1 seçimi korunmuştur.
 
 Michroma fontu `akutestmap` referansından alınmıştır; lisansı `web/fonts/OFL-Michroma.txt`. [DGTT-015S föyü](https://image.makewebeasy.net/makeweb/0/Z7AdFybgt/Document/DGTT_015S_Specification_2025.pdf?v=202405291424), [Espressif C3 BOOT/GPIO9 açıklaması](https://docs.espressif.com/projects/esptool/en/latest/esp32c3/advanced-topics/boot-mode-selection.html), [LittleFS kalıcılık açıklaması](https://github.com/littlefs-project/littlefs).
+
+## 2026-11-29 doğrulaması
+
+Firmware gerçek ESP32-C3'e yüklendi. Wi-Fi gerektirmeyen localhost/USB bağlantısında saat eşitleme, başlat/durdur ve TXT/ham ikili indirme çalıştı. 470 örneklik USB testinin canlı PC yedeği ile ESP tam kopyasında örnek numaraları ve pulse toplamları eşleşti. Kullanıcı BOOT'a iki basışta LED'in başlayıp durduğunu doğruladı; oluşan dosyanın 28 örneği PC'ye de kopyalandı. Ayrı kontrol kaydı açıkken kullanıcı USB gücünü kesip tekrar verdi: aynı dosya otomatik devam etti, son 1.050 örneğin 1.056 günlük girdisinin CRC'leri doğrulandı ve tam PC yedeği ESP dışa aktarımıyla eşleşti. Takvim saati güç kesintisinden sonra yeniden senkrona kadar boş kaldı. USB yardımcısının yeniden porta bağlanmasında açılış kimliği değişmedi; DTR/RTS kaynaklı istenmeyen reset önlendi.
+
+Bu testlerde sensörden pulse gelmiyordu; gerçek akış doğruluğu/elektriksel parazit doğrulaması yapılmış sayılmaz. Bir başarılı kesinti testi, her olası anda sıfır kayıp garantisi değildir. Kontrol dosyaları ve kullanıcıya ait önceki kayıtlar silinmedi.
