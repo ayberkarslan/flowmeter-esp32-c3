@@ -26,7 +26,7 @@
  if(typeof document==='undefined')return;
  const el=id=>document.getElementById(id),canvas=el('chart'),select=el('record-select');
  const local=location.hostname==='localhost'||location.hostname==='127.0.0.1';
- let records=[],active=null,current=null,cursor=0,loading=false,polling=false,controller=null;
+ let records=[],active=null,current=null,cursor=0,loading=false,listingPromise=null,controller=null;
  const fmt=(n,d=3)=>n.toLocaleString('tr-TR',{maximumFractionDigits:d});
  function summary(){
   if(!active)return;
@@ -71,8 +71,8 @@
    if(e.name!=='AbortError'&&control===controller){el('record-summary').hidden=false;el('record-summary').textContent=e.message;}
   }finally{if(control===controller)loading=false;}
  }
- async function list(){
-  if(polling)return;polling=true;
+ function list(){if(listingPromise)return listingPromise;listingPromise=loadList().finally(()=>{listingPromise=null;});return listingPromise;}
+ async function loadList(){
   try{
    const response=await fetch(local?'/api/pc/records':'/api/files',{cache:'no-store'});
    if(!response.ok)throw Error(local?'Kayıt listesi açılamadı. USB yardımcısını güncel sürümle yeniden başlat.':'Cihaz kayıtları okunamadı.');
@@ -84,7 +84,6 @@
    if(wanted&&entries.some(f=>f.record_id===wanted))select.value=wanted;
    if(active&&!loading){const updated=entries.find(f=>f.record_id===active.record.record_id);if(updated&&(updated.key!==active.record.key||updated.version!==active.record.version))await openRecord(updated,true);}
   }catch(e){if(!records.length){select.replaceChildren();const option=document.createElement('option');option.textContent=e.message;option.value='';select.append(option);}}
-  finally{polling=false;}
  }
  function nearest(ms){let low=0,high=active.rows.length-1;while(low<high){const mid=(low+high)>>1;if(active.rows[mid].ms<ms)low=mid+1;else high=mid;}if(low&&Math.abs(active.rows[low-1].ms-ms)<Math.abs(active.rows[low].ms-ms))low--;return low;}
  function inspect(event){if(!active)return;const rect=canvas.getBoundingClientRect();const fraction=Math.max(0,Math.min(1,(event.clientX-rect.left-40)/(rect.width-50)));setCursor(nearest(fraction*Math.max(1,active.durationMs)));}
@@ -110,7 +109,7 @@
   c.fillStyle='#777';c.fillText('0 sn',left,h-3);const label=fmt(active.durationMs/1000)+' sn';c.fillText(label,Math.max(left,right-label.length*6),h-3);summary();return true;
  }
  root.RecordBrowser={point:()=>current,draw:drawArchive,refresh:list};
- select.onchange=()=>{const record=records.find(f=>f.record_id===select.value);if(record)openRecord(record);else live();};
+ select.onchange=()=>{const record=records.find(f=>f.record_id===select.value);return record?openRecord(record):live();};
  el('graph-live').onclick=live;el('records-refresh').onclick=list;
  canvas.tabIndex=0;canvas.addEventListener('pointermove',inspect);canvas.addEventListener('pointerdown',inspect);
  canvas.addEventListener('keydown',e=>{if(!active)return;if(e.key==='ArrowLeft'){e.preventDefault();setCursor(cursor-1);}if(e.key==='ArrowRight'){e.preventDefault();setCursor(cursor+1);}if(e.key==='Home'){e.preventDefault();setCursor(0);}if(e.key==='End'){e.preventDefault();setCursor(active.rows.length-1);}});
