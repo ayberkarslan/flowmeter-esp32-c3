@@ -5,3 +5,5 @@ include/web_page.h
 artifacts/
 node_modules/
 .local-git/
+
+records/
