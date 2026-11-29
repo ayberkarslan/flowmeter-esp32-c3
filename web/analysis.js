@@ -26,7 +26,8 @@
  if(typeof document==='undefined')return;
  const el=id=>document.getElementById(id),canvas=el('chart'),select=el('record-select');
  const local=location.hostname==='localhost'||location.hostname==='127.0.0.1';
- let records=[],active=null,current=null,cursor=0,loading=false,listingPromise=null,controller=null;
+ let records=[],active=null,current=null,cursor=0,loading=false,listingPromise=null,controller=null,mode='live',viewTicket=0;
+ const emptyPoint={empty:true};
  const fmt=(n,d=3)=>n.toLocaleString('tr-TR',{maximumFractionDigits:d});
  function summary(){
   if(!active)return;
@@ -39,12 +40,30 @@
   el('record-point').title=current.utc||'Bu örnekte takvim saati eşitlenmemiş.';
   values();draw();
  }
+ function activate(view){
+  mode=view;
+  const isLive=view==='live';
+  for(const name of ['live','records']){const tab=el('tab-'+name),selected=name===view;tab.setAttribute('aria-selected',String(selected));tab.tabIndex=selected?0:-1;}
+  el('view-panel').setAttribute('aria-labelledby','tab-'+view);
+  el('record-toolbar').hidden=isLive;
+ }
  function live(){
-  if(controller)controller.abort();active=current=null;loading=false;select.value='';
-  el('reading-title').textContent='Canlı debi';el('record-summary').hidden=true;
-  el('record-point').textContent='Debi';el('record-point').title='';el('graph-live').setAttribute('aria-pressed','true');
+  ++viewTicket;
+  if(controller&&loading){controller.abort();controller=null;loading=false;}
+  activate('live');el('reading-title').textContent='Canlı debi';el('record-summary').hidden=true;
+  el('record-point').textContent='Debi';el('record-point').title='';
   canvas.setAttribute('aria-label','Son 20 saniyenin canlı debi grafiği');if(!state){for(const id of ['flow','hour','volume','hz','pulses'])el(id).textContent='—';}else values();draw();
  }
+ async function recordsView(){
+  const ticket=++viewTicket;activate('records');
+  if(active){el('record-summary').hidden=false;el('reading-title').textContent=active.record.name;select.value=active.record.record_id;setCursor(cursor);return;}
+  el('reading-title').textContent='Kayıtlar';el('record-summary').hidden=false;el('record-summary').textContent='Kayıtlar getiriliyor…';values();draw();
+  await list();if(ticket!==viewTicket||mode!=='records')return;
+  const record=records.find(f=>f.record_id===select.value)||records[0];
+  if(record)return openRecord(record);
+  el('record-summary').textContent='Henüz kayıt yok.';el('record-point').textContent='Debi';
+ }
+
  async function fileText(record,signal){
   const url=local?'/api/pc/record?key='+encodeURIComponent(record.key):'/api/record/download?id='+record.id;
   const response=await fetch(url,{cache:'no-store',signal});
@@ -61,14 +80,13 @@
    if(control!==controller)return;
    const tail=!active||cursor===active.rows.length-1;
    const previousTime=current?.ms;
-   active={...parsed,record};el('record-summary').hidden=false;el('reading-title').textContent=record.name;
-   el('graph-live').setAttribute('aria-pressed','false');canvas.setAttribute('aria-label',record.name+' debi grafiği');
+   active={...parsed,record};
    select.value=record.record_id;
    let index=parsed.rows.length-1;
    if(refresh&&!tail&&previousTime!==undefined)index=nearest(previousTime);
-   summary();setCursor(index);
+   cursor=index;if(mode==='records'){el('record-summary').hidden=false;el('reading-title').textContent=record.name;canvas.setAttribute('aria-label',record.name+' debi grafiği');summary();setCursor(index);}
   }catch(e){
-   if(e.name!=='AbortError'&&control===controller){el('record-summary').hidden=false;el('record-summary').textContent=e.message;}
+   if(e.name!=='AbortError'&&control===controller&&mode==='records'){select.value=active?.record.record_id||'';el('record-summary').hidden=false;el('record-summary').textContent=e.message;error(e.message);}
   }finally{if(control===controller)loading=false;}
  }
  function list(){if(listingPromise)return listingPromise;listingPromise=loadList().finally(()=>{listingPromise=null;});return listingPromise;}
@@ -86,32 +104,37 @@
   }catch(e){if(!records.length){select.replaceChildren();const option=document.createElement('option');option.textContent=e.message;option.value='';select.append(option);}}
  }
  function nearest(ms){let low=0,high=active.rows.length-1;while(low<high){const mid=(low+high)>>1;if(active.rows[mid].ms<ms)low=mid+1;else high=mid;}if(low&&Math.abs(active.rows[low-1].ms-ms)<Math.abs(active.rows[low].ms-ms))low--;return low;}
- function inspect(event){if(!active)return;const rect=canvas.getBoundingClientRect();const fraction=Math.max(0,Math.min(1,(event.clientX-rect.left-40)/(rect.width-50)));setCursor(nearest(fraction*Math.max(1,active.durationMs)));}
+ function inspect(event){if(mode!=='records'||!active)return;const rect=canvas.getBoundingClientRect();const fraction=Math.max(0,Math.min(1,(event.clientX-rect.left-40)/(rect.width-50)));setCursor(nearest(fraction*Math.max(1,active.durationMs)));}
  function drawArchive(){
-  if(!active)return false;
+  if(mode!=='records')return false;
   const w=canvas.clientWidth,h=canvas.clientHeight;if(!w||!h)return true;
   const ratio=devicePixelRatio||1;canvas.width=Math.round(w*ratio);canvas.height=Math.round(h*ratio);
-  const c=canvas.getContext('2d');c.scale(ratio,ratio);const left=40,right=w-10,top=12,bottom=Math.max(top+1,h-22);
+  const c=canvas.getContext('2d');c.scale(ratio,ratio);if(!active)return true;const left=40,right=w-10,top=12,bottom=Math.max(top+1,h-22);
   const factor=rates[primary].factor,maximum=Math.max(.01,active.maximum*factor)*1.1;
   const x=row=>left+row.ms/Math.max(1,active.durationMs)*(right-left),y=row=>bottom-row.flow_l_min*factor/maximum*(bottom-top);
-  c.font='10px monospace';c.fillStyle='#777';c.strokeStyle='#ffffff18';
+  c.font='10px monospace';c.fillStyle='#fff';c.strokeStyle='#fff';c.setLineDash([1,7]);
   for(let i=0;i<4;i++){const yy=top+(bottom-top)*i/3;c.beginPath();c.moveTo(left,yy);c.lineTo(right,yy);c.stroke();c.fillText(fmt(maximum*(1-i/3),maximum<3?2:1),0,yy+3);}
   // Keep bucket minima/maxima so single-sample peaks remain visible in long recordings.
   const stride=Math.max(1,Math.floor(active.rows.length/Math.max(1,w)));
-  c.beginPath();c.strokeStyle='#eee';c.lineWidth=1.3;let started=false;
+  c.setLineDash([]);c.beginPath();c.strokeStyle='#fff';c.lineWidth=1.3;let started=false;
   for(let i=0;i<active.rows.length;i+=stride){
    const end=Math.min(i+stride,active.rows.length);let min=i,max=i,gap=false;
    for(let j=i;j<end;j++){if(active.rows[j].flow_l_min<active.rows[min].flow_l_min)min=j;if(active.rows[j].flow_l_min>active.rows[max].flow_l_min)max=j;gap=gap||active.rows[j].gap;}
    const chosen=[...new Set([i,min,max,end-1])].sort((a,b)=>a-b);
    for(const j of chosen){const row=active.rows[j];if(!started||gap||row.gap){c.moveTo(x(row),y(row));started=true;gap=false;}else c.lineTo(x(row),y(row));}
   }
-  c.stroke();if(current){c.strokeStyle='#8ea7b8';c.beginPath();c.moveTo(x(current),top);c.lineTo(x(current),bottom);c.stroke();c.fillStyle='#fff';c.beginPath();c.arc(x(current),y(current),3,0,Math.PI*2);c.fill();}
-  c.fillStyle='#777';c.fillText('0 sn',left,h-3);const label=fmt(active.durationMs/1000)+' sn';c.fillText(label,Math.max(left,right-label.length*6),h-3);summary();return true;
+  c.stroke();if(current){c.strokeStyle='#fff';c.setLineDash([3,5]);c.beginPath();c.moveTo(x(current),top);c.lineTo(x(current),bottom);c.stroke();c.setLineDash([]);c.fillStyle='#fff';c.beginPath();c.arc(x(current),y(current),3,0,Math.PI*2);c.fill();}
+  c.fillStyle='#fff';c.fillText('0 sn',left,h-3);const label=fmt(active.durationMs/1000)+' sn';c.fillText(label,Math.max(left,right-label.length*6),h-3);summary();return true;
  }
- root.RecordBrowser={point:()=>current,draw:drawArchive,refresh:list};
- select.onchange=()=>{const record=records.find(f=>f.record_id===select.value);return record?openRecord(record):live();};
- el('graph-live').onclick=live;el('records-refresh').onclick=list;
+ root.RecordBrowser={point:()=>mode==='records'?(current||emptyPoint):null,draw:drawArchive,refresh:list};
+ select.onchange=()=>{const record=records.find(f=>f.record_id===select.value);if(record){activate('records');return openRecord(record);}};
+ el('tab-live').onclick=live;el('tab-records').onclick=recordsView;el('records-refresh').onclick=list;
+ for(const name of ['live','records'])el('tab-'+name).addEventListener('keydown',e=>{
+  if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;
+  e.preventDefault();const next=e.key==='Home'?'live':e.key==='End'?'records':name==='live'?'records':'live';
+  el('tab-'+next).focus();return next==='live'?live():recordsView();
+ });
  canvas.tabIndex=0;canvas.addEventListener('pointermove',inspect);canvas.addEventListener('pointerdown',inspect);
- canvas.addEventListener('keydown',e=>{if(!active)return;if(e.key==='ArrowLeft'){e.preventDefault();setCursor(cursor-1);}if(e.key==='ArrowRight'){e.preventDefault();setCursor(cursor+1);}if(e.key==='Home'){e.preventDefault();setCursor(0);}if(e.key==='End'){e.preventDefault();setCursor(active.rows.length-1);}});
+ canvas.addEventListener('keydown',e=>{if(mode!=='records'||!active)return;if(e.key==='ArrowLeft'){e.preventDefault();setCursor(cursor-1);}if(e.key==='ArrowRight'){e.preventDefault();setCursor(cursor+1);}if(e.key==='Home'){e.preventDefault();setCursor(0);}if(e.key==='End'){e.preventDefault();setCursor(active.rows.length-1);}});
  list();setInterval(()=>{if(!document.hidden&&!loading)list();},2000);
 })(typeof window==='undefined'?globalThis:window);
