@@ -177,7 +177,9 @@ class RecordCatalog:
             group = (str(path.parent), label)
             rank = {'complete': 3, 'file': 3, 'live': 2, 'snapshot': 1}[kind]
             entry = dict(key=key, name=label, file_name=name, bytes=stat.st_size,
-                         modified_ns=stat.st_mtime_ns, kind=kind, device=path.parent.name)
+                         modified_ns=stat.st_mtime_ns, kind=kind, device=path.parent.name,
+                         record_id=path.parent.relative_to(self.root).as_posix() + '/' + label,
+                         version=f'{stat.st_mtime_ns}:{stat.st_size}')
             previous = grouped.get(group)
             if previous is None or (rank, stat.st_mtime_ns) > previous[0]:
                 grouped[group] = ((rank, stat.st_mtime_ns), entry)
