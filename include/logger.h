@@ -5,8 +5,8 @@
 namespace Logger {
 struct State {
   bool ready, storageReady, recording, hasRecord, recovered;
-  uint32_t id, samples, bytes, totalBytes, liveSequence, commitUs;
-  uint64_t pulses, recordPulses, recordUs;
+  uint32_t id, samples, bytes, totalBytes, liveSequence, commitUs, frameSequence;
+  uint64_t pulses, recordPulses, recordUs, recordEpochMs;
   double hz, flow, liters, k;
   char name[80], error[144];
 };

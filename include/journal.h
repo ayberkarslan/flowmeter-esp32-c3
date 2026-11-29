@@ -5,7 +5,7 @@
 
 namespace Journal {
 constexpr uint32_t MAGIC = 0x324D4C46; // FLM2, little endian.
-enum Kind : uint32_t { Start = 1, Sample = 2, Stop = 3, Resume = 4 };
+enum Kind : uint32_t { Start = 1, Sample = 2, Stop = 3, Resume = 4, Clock = 5 };
 struct Header {
   uint32_t magic, version, id, intervalMs;
   double pulsesPerLiter;
@@ -37,8 +37,20 @@ inline bool valid(const Header &h) {
     h.crc == crc32(&h, offsetof(Header, crc));
 }
 inline bool valid(const Frame &f) {
-  return f.kind >= Start && f.kind <= Resume && f.crc == crc32(&f, offsetof(Frame, crc));
+  return f.kind >= Start && f.kind <= Clock && f.crc == crc32(&f, offsetof(Frame, crc));
 }
+// Clock frames retain the normal cumulative counters; their delta/span encode a UTC anchor.
+// epoch=0 explicitly invalidates the previous boot's wall clock after a power interruption.
+inline uint64_t clockEpoch(const Frame &f) {return uint64_t(f.spanUs)<<32 | f.delta;}
+inline void setClockEpoch(Frame &f,uint64_t epoch) {f.delta=uint32_t(epoch);f.spanUs=uint32_t(epoch>>32);}
+struct Timeline {
+  uint64_t epoch=0, elapsed=0;
+  void apply(const Frame &f) {
+    if(f.kind==Start || f.kind==Resume){epoch=0;elapsed=f.elapsedUs;}
+    if(f.kind==Clock){epoch=clockEpoch(f);elapsed=f.elapsedUs;}
+  }
+  uint64_t at(const Frame &f) const {return epoch && f.elapsedUs>=elapsed ? epoch+(f.elapsedUs-elapsed)/1000 : 0;}
+};
 inline bool follows(const Frame &next, const Frame &last) {
   return valid(next) && next.sequence > last.sequence && next.elapsedUs >= last.elapsedUs &&
     next.pulses >= last.pulses && next.samples >= last.samples;
