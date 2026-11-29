@@ -56,7 +56,7 @@
  }
  async function recordsView(){
   const ticket=++viewTicket;activate('records');
-  if(active){el('record-summary').hidden=false;el('reading-title').textContent=active.record.name;select.value=active.record.record_id;setCursor(cursor);return;}
+  if(active){el('record-summary').hidden=false;el('reading-title').textContent=active.record.name;select.value=active.record.record_id;canvas.setAttribute('aria-label',active.record.name+' debi grafiği');setCursor(cursor);return;}
   el('reading-title').textContent='Kayıtlar';el('record-summary').hidden=false;el('record-summary').textContent='Kayıtlar getiriliyor…';values();draw();
   await list();if(ticket!==viewTicket||mode!=='records')return;
   const record=records.find(f=>f.record_id===select.value)||records[0];
@@ -127,7 +127,7 @@
   c.fillStyle='#fff';c.fillText('0 sn',left,h-3);const label=fmt(active.durationMs/1000)+' sn';c.fillText(label,Math.max(left,right-label.length*6),h-3);summary();return true;
  }
  root.RecordBrowser={point:()=>mode==='records'?(current||emptyPoint):null,draw:drawArchive,refresh:list};
- select.onchange=()=>{const record=records.find(f=>f.record_id===select.value);if(record){activate('records');return openRecord(record);}};
+ select.onchange=()=>{++viewTicket;const record=records.find(f=>f.record_id===select.value);if(record){activate('records');return openRecord(record);}};
  el('tab-live').onclick=live;el('tab-records').onclick=recordsView;el('records-refresh').onclick=list;
  for(const name of ['live','records'])el('tab-'+name).addEventListener('keydown',e=>{
   if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;

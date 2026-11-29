@@ -6,7 +6,7 @@ class Element {
  constructor(){this.textContent='';this.value='';this.style={};this.attrs={};this.children=[];this.clientWidth=800;this.clientHeight=250;this.parentElement={};}
  setAttribute(k,v){this.attrs[k]=v;} getAttribute(k){return this.attrs[k];}
  addEventListener(name,fn){(this.listeners??={})[name]=fn;} getBoundingClientRect(){return{left:0,width:this.clientWidth};} append(...e){this.children.push(...e);} replaceChildren(){this.children=[];}
- showModal(){this.open=true;} close(){this.open=false;}
+ focus(){this.focused=true;} showModal(){this.open=true;} close(){this.open=false;}
  getContext(){return new Proxy({},{get:()=>()=>{}});}
 }
 const elements={};for(const match of html.matchAll(/id="([^"]+)"/g))elements[match[1]]=new Element();
@@ -25,6 +25,8 @@ const context=vm.createContext({console,document:{getElementById:id=>{assert(ele
 function feed(){lastSocket.onmessage({data:JSON.stringify(data)});}
 (async()=>{
  vm.runInContext(code,context);vm.runInContext(fs.readFileSync('web/analysis.js','utf8'),context);feed();assert.equal(elements.record.disabled,false);assert.equal(elements.flow.textContent,'60,00');
+ await elements['tab-records'].onclick();assert.equal(elements['tab-records'].getAttribute('aria-selected'),'true');assert.equal(elements.flow.textContent,'—');assert.equal(elements['record-toolbar'].hidden,false);
+ elements['tab-live'].onclick();assert.equal(elements.flow.textContent,'60,00');assert.equal(elements['record-toolbar'].hidden,true);
  elements['flow-toggle'].onclick();assert.equal(elements['flow-unit'].textContent,'L/sa');assert.equal(elements.flow.textContent,'3.600,00');
  elements['volume-toggle'].onclick();assert.equal(elements['volume-unit'].textContent,'mL');assert.equal(elements.volume.textContent,'2.000,0');
  elements.label.value='su';await elements.record.onclick();assert(data.recording);assert.equal(elements.record.textContent,'Durdur');assert.equal(elements.download.getAttribute('aria-disabled'),'false');
@@ -34,12 +36,18 @@ function feed(){lastSocket.onmessage({data:JSON.stringify(data)});}
  assert(requests.some(r=>r.url==='/api/time'));
  data.transport='usb';data.time_synced=true;data.pulse_pin=1;feed();assert.equal(elements.connection.textContent,'USB bağlı');assert.equal(elements['pulse-pin'].textContent,1);
  elements.settings.onclick();assert(elements['settings-dialog'].open);elements['close-settings'].onclick();assert(!elements['settings-dialog'].open);
- await context.window.RecordBrowser.refresh();elements['record-select'].value='2';await elements['record-select'].onchange();
+ await context.window.RecordBrowser.refresh();await elements['tab-records'].onclick();assert.equal(elements['record-select'].value,'2');
+ elements['record-select'].value='1';await elements['record-select'].onchange();
  assert.equal(context.window.RecordBrowser.point().pulses,70);assert.equal(elements.pulses.textContent,'70');
  assert(elements['record-summary'].textContent.includes('Ort.'));assert(elements['reading-title'].textContent.includes('su'));
  data.sequence++;feed();assert.equal(elements.pulses.textContent,'70');
  elements.chart.listeners.pointermove({clientX:40+2046/6897*750});assert.equal(elements.pulses.textContent,'10');
- elements['graph-live'].onclick();assert.equal(context.window.RecordBrowser.point(),null);assert.equal(elements.pulses.textContent,'722');
+ elements['tab-live'].onclick();assert.equal(context.window.RecordBrowser.point(),null);assert.equal(elements.pulses.textContent,'722');
+ assert.equal(elements['tab-live'].getAttribute('aria-selected'),'true');assert.equal(elements['view-panel'].getAttribute('aria-labelledby'),'tab-live');
+ await elements['tab-live'].listeners.keydown({key:'ArrowRight',preventDefault(){}});
+ assert.equal(elements['tab-records'].getAttribute('aria-selected'),'true');assert.equal(elements['record-select'].value,'1');assert.equal(elements.pulses.textContent,'10');
+ assert.equal(elements['view-panel'].getAttribute('aria-labelledby'),'tab-records');assert.equal(elements['tab-records'].tabIndex,0);assert.equal(elements['tab-live'].tabIndex,-1);
+ elements['tab-records'].listeners.keydown({key:'Home',preventDefault(){}});assert.equal(elements.pulses.textContent,'722');
  assert(!html.includes('type="file"'));
- console.log('frontend checks passed: units, start/stop, unique names, 20 Hz, stale data, settings');
+ console.log('frontend checks passed: units, start/stop, unique names, 20 Hz, stale data, settings, remembered tabs and keyboard navigation');
 })().catch(e=>{console.error(e);process.exitCode=1;});
