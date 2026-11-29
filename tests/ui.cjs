@@ -11,9 +11,9 @@ class Element {
 }
 const elements={};for(const match of html.matchAll(/id="([^"]+)"/g))elements[match[1]]=new Element();
 const data={boot_id:'a',uptime_ms:1000,ready:true,storage_ready:true,pulses_per_liter:361,pulses:722,hz:361,flow_l_min:60,total_l:2,sequence:1,recording:false,has_record:false,record_ms:0,record_pulses:0,samples:0,log_bytes:0,total_bytes:0,log_limit:1800000,file_id:0,file_name:'',recovered:false,error:''};
-let now=1000,lastSocket;const intervals=[],files=[];
+let now=1000,lastSocket;const intervals=[],files=[],requests=[];
 class Socket{static OPEN=1;constructor(url){this.url=url;this.readyState=1;lastSocket=this;}close(){this.readyState=3;if(this.onclose)this.onclose();}}
-const context=vm.createContext({console,document:{getElementById:id=>{assert(elements[id],`missing ${id}`);return elements[id];},createElement:()=>new Element()},window:{addEventListener(){}},location:{protocol:'http:',hostname:'192.168.4.1'},performance:{now:()=>now},localStorage:{getItem:()=>null,setItem(){}},devicePixelRatio:1,WebSocket:Socket,AbortController,URLSearchParams,ResizeObserver:class{observe(){}},setInterval:f=>intervals.push(f),setTimeout:()=>1,clearTimeout(){},confirm:()=>true,fetch:async(url,options)=>{
+const context=vm.createContext({console,document:{getElementById:id=>{assert(elements[id],`missing ${id}`);return elements[id];},createElement:()=>new Element()},window:{addEventListener(){}},location:{protocol:'http:',hostname:'192.168.4.1'},performance:{now:()=>now},localStorage:{getItem:()=>null,setItem(){}},devicePixelRatio:1,WebSocket:Socket,AbortController,URLSearchParams,ResizeObserver:class{observe(){}},setInterval:f=>intervals.push(f),setTimeout:()=>1,clearTimeout(){},confirm:()=>true,fetch:async(url,options)=>{requests.push({url,body:options.body});
  if(url==='/api/files')return{ok:true,json:async()=>files};
  const body=new URLSearchParams(options.body);
  if(url.endsWith('/start')){data.recording=true;data.has_record=true;data.file_id++;data.file_name=body.get('label')+'-'+data.file_id+'.txt';files.push({id:data.file_id,name:data.file_name,bytes:200});}
@@ -30,6 +30,8 @@ function feed(){lastSocket.onmessage({data:JSON.stringify(data)});}
  await elements.record.onclick();assert(!data.recording);await elements.record.onclick();assert.equal(files.length,2);assert.notEqual(files[0].name,files[1].name);
  for(let i=0;i<20;i++){now+=50;data.uptime_ms+=50;data.sequence++;feed();}assert.equal(vm.runInContext('history.length',context),21);
  now+=1400;intervals.forEach(f=>f());assert(elements.record.disabled);assert.equal(elements.connection.textContent,'Bağlantı yok');feed();assert(!elements.record.disabled);
+ assert(requests.some(r=>r.url==='/api/time'));
+ data.transport='usb';data.time_synced=true;data.pulse_pin=1;feed();assert.equal(elements.connection.textContent,'USB bağlı');assert.equal(elements['pulse-pin'].textContent,1);
  elements.settings.onclick();assert(elements['settings-dialog'].open);elements['close-settings'].onclick();assert(!elements['settings-dialog'].open);
  console.log('frontend checks passed: units, start/stop, unique names, 20 Hz, stale data, settings');
 })().catch(e=>{console.error(e);process.exitCode=1;});
